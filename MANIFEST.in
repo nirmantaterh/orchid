@@ -1,0 +1,9 @@
+prune orchid_bench/data
+prune orchid_bench/sources
+prune eval
+prune reports
+prune research_notes
+exclude eval_comparison.log
+global-exclude .env .env.* judge_keys.jsonl
+recursive-include scripts *.py
+recursive-include docs *.md

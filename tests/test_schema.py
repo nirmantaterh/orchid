@@ -1,7 +1,7 @@
 import pytest
 from pydantic import ValidationError
-from goal_interpreter.schema import GoalInterpretation
 
+from goal_interpreter.schema import GoalInterpretation
 
 VALID = {
     "goal": "Build a todo app",

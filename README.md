@@ -1,131 +1,171 @@
 # Orchid
 
-Multi-agent orchestration framework that adapts its strategy mid-run. When execution fails, it doesn't restart from scratch — it critiques, reflects, replans, and continues.
+Experimental Python framework for adaptive multi-agent orchestration.
+The controller can continue, replan, request a specialist, or stop.
+Orchid supports OpenAI-compatible endpoints, including local Ollama, and Anthropic.
 
-Built from scratch in Python. No LangChain. No LlamaIndex. Runs fully local via [Ollama](https://ollama.com).
+The executor produces text. It does not execute programs, browse, or verify
+real-world actions. A runtime `succeeded` outcome is self-assessed, not proof
+that an answer is correct.
 
-![Python](https://img.shields.io/badge/Python-3.11+-blue?logo=python&logoColor=white)
-![Ollama](https://img.shields.io/badge/Ollama-local%20LLMs-black)
-![Tests](https://img.shields.io/badge/tests-88%20passing-brightgreen)
-![License](https://img.shields.io/badge/license-Apache%202.0-blue)
+## Install
 
----
-
-## Why Orchid
-
-Most agent frameworks (LangGraph, CrewAI) define a static graph or crew. Mid-run adaptation means patching the graph, writing custom error edges, or restarting.
-
-Orchid's Controller is itself an agent. At each iteration it reads confidence trends, critic outputs, and memory state, then decides: `continue`, `replan`, `delegate to specialist`, or `terminate`. The strategy is data — not code.
-
----
-
-## How It Works
-
-```
-GoalInterpreter → Planner → Executor → Critic → Reflection → MemoryManager → Controller
-                                                                                    │
-                                    ┌───────────────────────────────────────────────┤
-                                    │ continue / replan / delegate / terminate
-                                    └──────────────────────────────────────────────►
-```
-
-Each agent reads from and writes to a shared immutable `AgentState`. The loop runs until the task succeeds or `max_iterations` is reached.
-
-### Layers on Top
-
-| System | What it does |
-|--------|-------------|
-| **Confidence system** | Tracks per-agent confidence trends; forces replan when confidence drops below threshold |
-| **Debate panel** | Two independent critics synthesize when confidence variance is high |
-| **Dynamic specialists** | 7 specialist agent types (researcher, coder, analyzer, ...) spun up on demand for blocked sub-problems |
-| **Tracer** | Per-agent spans with latency and confidence, exportable to JSON or SQLite |
-| **Visualization** | Mermaid flowchart of the live agent graph |
-
----
-
-## Benchmark
-
-Validated against 8 tasks across 4 difficulty tiers using `gemma4:e4b` on CPU.
-
-| Tier | Tasks | Examples | Result |
-|------|-------|----------|--------|
-| A — Simple | 2 | Summarization, Q&A | 2/2 |
-| B — Medium | 2 | Study plan, repo analysis | 2/2 |
-| C — Hard | 3 | Research synthesis, system design, debugging | 3/3 |
-| D — Long Horizon | 1 | Multi-step SaaS planning | 1/1 |
-| **Total** | **8** | | **8/8** |
-
----
-
-## Setup
-
-**Requirements:** Python 3.11+, [Ollama](https://ollama.com) running locally.
+Python 3.11 or newer:
 
 ```bash
-git clone https://github.com/nirmantaterh/orchid
-cd orchid
 pip install -e ".[openai,dev]"
-ollama pull gemma4:e4b
 ```
 
----
+For Anthropic, install `.[anthropic]` instead of `.[openai]`.
+Only Pydantic is required for the runtime and offline example.
+
+```bash
+python -m examples.offline_usage
+```
+
+This example uses scripted responses and makes no network requests.
 
 ## Usage
 
-**Run the benchmark:**
-
-```bash
-python -X utf8 run_benchmark.py --ollama --model gemma4:e4b --sets A,B,C,D
-```
-
-**Use in code:**
+Start Ollama separately and pull a model before using its local endpoint:
 
 ```python
-from goal_interpreter.providers.openai import OpenAIProvider
 from core.orchestrator import Orchestrator
+from goal_interpreter.providers.openai import OpenAIProvider
+from goal_interpreter.providers.runtime import RunLimits
 
 provider = OpenAIProvider(
     api_key="ollama",
     base_url="http://localhost:11434/v1",
-    model="gemma4:e4b"
+    model="gemma4:e4b",
+    timeout=30,
+    max_output_tokens=2048,
 )
-orch = Orchestrator(provider, max_iterations=5)
-state, tracer = orch.run("Create a 30-day ML study plan for a software engineer")
-print(state.execution_result.output)
+state, tracer = Orchestrator(
+    provider,
+    max_iterations=5,
+    limits=RunLimits(max_calls=64, max_tokens=50_000, max_seconds=180),
+).run("Create a 30-day ML study plan for a software engineer")
+print(state.outcome, state.stop_reason)
+print(state.final_output)
 ```
 
-**Run tests:**
+`final_output` selects the last execution step's output, with a summary fallback.
+Stopped runs retain their final execution, critique, history, and partial trace.
+Outcomes are `succeeded`, `failed`, `iteration_limit`, and `budget_exhausted`.
+The initial outcome is `running`.
+
+## Runtime limits
+
+`RunLimits` defaults:
+
+| Limit | Default |
+|---|---:|
+| Model attempts, including retries, debates and specialists | 100 |
+| Input and output tokens across attempts | 100,000 |
+| Elapsed seconds | 300 |
+| Characters per prompt | 100,000 |
+| Characters per response | 100,000 |
+| Additional retries per transient transport failure | 2 |
+
+Built-in adapters disable SDK retries, pass remaining request limits, and reject
+truncated responses. The runtime retries transient transport failures, not
+malformed JSON. JSON extraction accepts complete JSON or one complete outer
+fence. It does not repair malformed content.
+
+Token accounting uses provider usage when available. Otherwise it records a
+character-based estimate, not a billing measurement. A provider can exceed its
+reported budget during an in-flight call; Orchid records that overrun and rejects
+the result. This is not a guaranteed spending cap.
+
+Custom providers may implement only `generate(system, user)`. Such synchronous
+calls cannot be interrupted by Orchid. Implement `generate_bounded` to honor
+the supplied timeout and output token limit. Human approval callbacks also
+cannot be interrupted. Returned results are checked against elapsed time.
+Concurrent runs on one orchestrator are rejected; use separate instances and
+providers for concurrency.
+
+## Architecture
+
+```text
+GoalInterpreter
+  -> Planner -> Executor -> Critic -> Reflection -> MemoryManager -> Controller
+       ^                                                              |
+       +---------------- continue / replan / specialist ---------------+
+```
+
+Agents return Pydantic models in a shared state. Replanning receives the prior
+plan and critique. Specialist findings reach the next executor. Debate synthesis
+reaches the controller. Failures produce unsuccessful trace spans rather than
+successful empty output.
+
+| Directory | Purpose |
+|---|---|
+| `core/` | State, loop, outcomes, human approval |
+| `agents/` | Core agents, debate, typed specialists |
+| `goal_interpreter/` | Goal parsing and bounded provider adapters |
+| `tracing/` | Per-agent spans and model accounting, JSON and SQLite export |
+| `visualization/` | Mermaid graph generation |
+| `evaluation/` | Legacy self-assessment diagnostics |
+| `orchid_bench/` | Independently authored, frozen external evaluation |
+
+## Evaluation
+
+See [the benchmark protocol](orchid_bench/README.md) and
+[its sources](orchid_bench/SOURCES.md). The benchmark author did not implement
+runtime changes. The implementer does not inspect answer keys or reserved
+holdout prompts. Frozen tasks, keys, graders, and recovery scenarios have
+integrity hashes. Grading compares the final response against deterministic
+criteria, never Orchid's own critic.
+
+The suite covers reasoning, code, facts, instruction-following and planning.
+Public source benchmarks have contamination risk. The reserved holdout is not
+a private dataset. No live-model quality, cost, or latency improvement has been
+established by this change. The earlier eight self-graded tasks are not external
+accuracy evidence.
+
+The driver compares `single_call`, a three-call `fixed_loop`, and `orchid`
+under shared call and character ceilings. These are ceilings, not equal spend.
+Rows record errors, skips, calls, characters and timing. Unavailable token usage
+and monetary cost stay unknown. Run paired repetitions on the same model before
+making comparative claims. Code grading requires an explicitly enabled,
+digest-pinned Docker sandbox; it never executes candidate code on the host.
+
+Offline plumbing check:
 
 ```bash
-pytest tests/  # 88 unit + integration tests
+python -m orchid_bench.run --fake --runs 1 --limit 5 --out results/plumbing.jsonl
 ```
 
----
+Fake-provider rows are explicitly marked as not performance evidence.
+`run_benchmark.py` remains a legacy self-assessment demo, not an accuracy grader.
 
-## Structure
+The independent test provenance is in
+[docs/INDEPENDENT_TEST_PROTOCOL.md](docs/INDEPENDENT_TEST_PROTOCOL.md).
+Evaluation research notes remain local-only and are not included in releases.
 
+## Development
+
+```bash
+pip install -e ".[dev,openai,anthropic]"
+python -m ruff check .
+python -m mypy
+python -m pytest -q --ignore=tests/test_benchmark_contracts.py --cov --cov-report=term
+python -m build
+python scripts/check_release_artifacts.py --artifact-dir dist
 ```
-goal_interpreter/    standalone LLM-agnostic provider library
-core/                AgentState, Orchestrator, Controller loop
-agents/              7 core agents + debate panel + specialist factory
-evaluation/          benchmark runner, 13 metrics
-tracing/             span tracer (JSON / SQLite export)
-visualization/       Mermaid graph builder
-```
 
----
+Tests use offline providers and replaced SDK clients. CI checks Python 3.11 and
+3.13 on Linux and Windows, enforces 90% runtime branch-aware coverage, builds a
+source distribution and wheel, and runs its installed offline example outside
+the checkout.
+CI also scans for secrets with Gitleaks.
 
-## Stack
-
-| Component | Technology |
-|-----------|-----------|
-| Agent runtime | Pure Python 3.13, Pydantic v2 |
-| LLM client | OpenAI SDK (Ollama-compatible) |
-| Local models | Ollama (gemma4, llama3, mistral, ...) |
-| Tests | pytest — 88 unit + integration |
-
----
+Judge keys, task assets, and evaluation outputs stay local-only. The unchanged
+frozen benchmark contracts run separately with a pinned private fixture
+snapshot. See [release scope and private CI setup](docs/RELEASE_SCOPE.md).
 
 ## License
 
-Apache 2.0. See [LICENSE](LICENSE).
+Apache 2.0. See [LICENSE](LICENSE). Vendored benchmark material retains the
+source notices documented in `orchid_bench/SOURCES.md`.

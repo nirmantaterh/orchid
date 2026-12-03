@@ -6,11 +6,9 @@ exercise multi-iteration loops, replan branches, and specialist injection
 without hitting a real LLM.
 """
 import json
-import pytest
-from goal_interpreter.providers.base import BaseLLMProvider
-from core.orchestrator import Orchestrator
-from core.state import AgentState
 
+from core.orchestrator import Orchestrator
+from goal_interpreter.providers.base import BaseLLMProvider
 
 # ── Mock provider ─────────────────────────────────────────────────────────────
 
@@ -304,3 +302,50 @@ def test_invalid_human_answer_keeps_controller_decision():
 
     assert len(state.history) == 1
     assert state.control_signal.action == "terminate"
+
+
+def test_budget_expiry_after_human_override_preserves_the_override(monkeypatch):
+    import importlib
+
+    from goal_interpreter.providers.runtime import ManagedProvider, RunLimits
+
+    class ManualClock:
+        now = 0.0
+
+        def __call__(self):
+            return self.now
+
+    clock = ManualClock()
+    orchestrator_module = importlib.import_module("core.orchestrator")
+    monkeypatch.setattr(
+        orchestrator_module,
+        "ManagedProvider",
+        lambda provider, limits: ManagedProvider(
+            provider, limits, clock=clock, sleep=lambda _: None
+        ),
+    )
+
+    def approver(state, action):
+        clock.now = 2.0
+        return "continue"
+
+    provider = SequentialProvider([
+        goal_response(),
+        plan_response(),
+        exec_success_response(),
+        critique_response(score=9),
+        reflection_response(),
+        memory_response(),
+        control_response("terminate"),
+    ])
+    state, _ = Orchestrator(
+        provider,
+        max_iterations=5,
+        approver=approver,
+        limits=RunLimits(max_seconds=1.0),
+    ).run("Build a recommendation engine")
+
+    assert state.outcome == "budget_exhausted"
+    assert state.human_overrides == [
+        "Iteration 0: you proposed terminate, a human chose continue"
+    ]

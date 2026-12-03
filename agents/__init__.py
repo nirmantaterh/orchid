@@ -1,10 +1,10 @@
 from .base import BaseAgent
-from .planner import PlannerAgent
-from .executor import ExecutorAgent
-from .critic import CriticAgent
-from .reflection import ReflectionAgent
-from .memory_manager import MemoryManagerAgent
 from .controller import ControllerAgent
+from .critic import CriticAgent
+from .executor import ExecutorAgent
+from .memory_manager import MemoryManagerAgent
+from .planner import PlannerAgent
+from .reflection import ReflectionAgent
 from .specialist import SpecialistAgent
 
 __all__ = [

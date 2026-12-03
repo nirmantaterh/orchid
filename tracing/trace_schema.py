@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 
 class AgentTraceEntry(BaseModel):
@@ -41,5 +41,8 @@ class SystemTrace(BaseModel):
     total_latency_ms: float = 0.0
     total_tokens: int = 0
     final_action: str = ""
+    outcome: str = ""
+    model_calls: list[dict] = []
+    tokens_estimated: bool = True
     iterations: list[IterationTrace] = []
     created_at: str = ""

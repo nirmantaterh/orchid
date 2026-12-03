@@ -1,7 +1,15 @@
+from __future__ import annotations
+
 import json
+from typing import TYPE_CHECKING
+
 from core.state import AgentState, Plan, parse_model
 from goal_interpreter.providers.base import BaseLLMProvider
+
 from .base import BaseAgent
+
+if TYPE_CHECKING:
+    from tracing.knowledge_store import KnowledgeStore
 
 _SYSTEM = """You are a strategic Planner in an adaptive multi-agent system.
 
@@ -35,15 +43,31 @@ class PlannerAgent(BaseAgent):
     name = "planner"
     _output_field = "current_plan"
 
-    def __init__(self, provider: BaseLLMProvider) -> None:
-        super().__init__(provider)
+    def __init__(
+        self,
+        provider: BaseLLMProvider,
+        *,
+        knowledge_store: KnowledgeStore | None = None,
+        learning_run_id: str = "",
+        learning_split: str = "unspecified",
+        learning_trial_key: str | None = None,
+        learning_trial_percent: int = 10,
+    ) -> None:
+        super().__init__(
+            provider,
+            knowledge_store=knowledge_store,
+            learning_run_id=learning_run_id,
+            learning_split=learning_split,
+            learning_trial_key=learning_trial_key,
+            learning_trial_percent=learning_trial_percent,
+        )
 
     def _build_system_prompt(self) -> str:
         return _SYSTEM
 
     def _build_user_prompt(self, state: AgentState) -> str:
         is_replanning = (
-            state.control_signal.action == "replan" and state.current_plan is not None
+            state.control_signal.action == "replan" and state.previous_plan is not None
         )
         parts = [
             f"GOAL: {state.goal.goal}",
@@ -54,15 +78,19 @@ class PlannerAgent(BaseAgent):
             f"Failed strategies to AVOID:\n{json.dumps(state.memory.failed_strategies, indent=2)}",
             f"Lessons learned:\n{json.dumps(state.memory.lessons, indent=2)}",
             f"Successful patterns:\n{json.dumps(state.memory.successful_patterns, indent=2)}",
+            "",
+            "=== CROSS-RUN KNOWLEDGE ===",
+            self._knowledge_prompt_context(state),
         ]
-        if is_replanning and state.current_plan:
+        if is_replanning and state.previous_plan:
             parts += [
                 "",
                 "=== PREVIOUS PLAN (failed — do not repeat) ===",
-                state.current_plan.model_dump_json(indent=2),
+                state.previous_plan.model_dump_json(indent=2),
                 "",
                 "The previous plan was critiqued as follows:",
-                state.critique.model_dump_json(indent=2) if state.critique else "N/A",
+                state.previous_critique.model_dump_json(indent=2)
+                if state.previous_critique else "N/A",
             ]
         parts.append("\nCreate the plan now. Return only valid JSON.")
         return "\n".join(parts)

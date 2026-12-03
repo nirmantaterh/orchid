@@ -1,6 +1,8 @@
 import json
+
 from core.state import AgentState, Critique, parse_model
 from goal_interpreter.providers.base import BaseLLMProvider
+
 from .base import BaseAgent
 
 _SYSTEM = """You are a Critic in an adaptive multi-agent system.

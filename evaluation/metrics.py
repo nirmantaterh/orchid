@@ -1,18 +1,16 @@
 import statistics
+
 from pydantic import BaseModel, Field
+
 from core.state import AgentState
 
 
-# Token cost constants (USD per 1K tokens, approximate mid-range model pricing)
-_INPUT_COST_PER_1K = 0.003
-_OUTPUT_COST_PER_1K = 0.015
-
-
 class RunMetrics(BaseModel):
+    """Legacy self-assessment diagnostics, never an external correctness grade."""
     task_success: bool
     iterations_required: int
     total_tokens: int = 0
-    estimated_cost_usd: float = 0.0
+    estimated_cost_usd: float | None = None
     total_latency_ms: float = 0.0
     memory_efficiency: float = Field(ge=0.0, le=1.0, default=0.0)
     replanning_frequency: float = Field(ge=0.0, le=1.0, default=0.0)
@@ -29,26 +27,11 @@ def compute_metrics(state: AgentState, total_tokens: int = 0,
     history = state.history
     iterations = len(history)
 
-    # Task success: terminated with a successful final critique,
-    # OR high score + execution success (controller failed to emit terminate)
-    # Use the last non-None critique — critic can silently fail on the final iteration
-    # leaving history[-1].critique as None even though state.critique carries a valid score.
-    final_critique = next(
-        (r.critique for r in reversed(history) if r.critique is not None),
-        None,
-    ) or state.critique
-    terminated_ok = (
-        state.control_signal.action == "terminate"
-        and final_critique is not None
-        and final_critique.score >= 6
+    task_success = bool(
+        state.outcome == "succeeded"
+        and state.execution_succeeded
+        and state.critique is not None and state.critique.score >= 6
     )
-    high_score_success = (
-        final_critique is not None
-        and final_critique.score >= 6
-        and state.execution_result is not None
-        and state.execution_result.overall_status == "success"
-    )
-    task_success = terminated_ok or high_score_success
 
     # Replanning frequency
     replan_count = sum(
@@ -89,14 +72,11 @@ def compute_metrics(state: AgentState, total_tokens: int = 0,
     useful = len(state.memory.lessons) + len(state.memory.successful_patterns)
     mem_efficiency = useful / max(1, total_memory_items)
 
-    # Cost estimate
-    cost = (total_tokens / 1000) * ((_INPUT_COST_PER_1K + _OUTPUT_COST_PER_1K) / 2)
-
     return RunMetrics(
         task_success=task_success,
         iterations_required=iterations,
         total_tokens=total_tokens,
-        estimated_cost_usd=round(cost, 6),
+        estimated_cost_usd=None,
         total_latency_ms=round(total_latency_ms, 2),
         memory_efficiency=round(mem_efficiency, 3),
         replanning_frequency=round(replan_freq, 3),
@@ -113,11 +93,14 @@ def aggregate_metrics(results: list[RunMetrics]) -> dict:
     if not results:
         return {}
     n = len(results)
+    costs = [r.estimated_cost_usd for r in results if r.estimated_cost_usd is not None]
     return {
         "n": n,
         "success_rate": sum(r.task_success for r in results) / n,
         "avg_iterations": statistics.mean(r.iterations_required for r in results),
-        "avg_cost_usd": statistics.mean(r.estimated_cost_usd for r in results),
+        "avg_cost_usd": (
+            statistics.mean(costs) if len(costs) == n else None
+        ),
         "avg_latency_ms": statistics.mean(r.total_latency_ms for r in results),
         "avg_memory_efficiency": statistics.mean(r.memory_efficiency for r in results),
         "avg_replanning_freq": statistics.mean(r.replanning_frequency for r in results),

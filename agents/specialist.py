@@ -1,6 +1,8 @@
 import json
-from core.state import AgentState, ExecutionResult, StepResult, parse_model
+
+from core.state import AgentState, ExecutionResult, parse_model
 from goal_interpreter.providers.base import BaseLLMProvider
+
 from .base import BaseAgent
 
 _SYSTEM_TEMPLATE = """You are a specialist {specialist_type} agent in an adaptive multi-agent system.

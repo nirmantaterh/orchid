@@ -8,6 +8,7 @@ networkx is optional; import fails gracefully.
 from __future__ import annotations
 
 from pydantic import BaseModel
+
 from core.state import AgentState
 
 try:

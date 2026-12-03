@@ -13,19 +13,20 @@ Decision logic (in priority order):
 """
 import re
 
+from core.logger import get_logger, log
 from core.state import AgentState
 from goal_interpreter.providers.base import BaseLLMProvider
+
 from .specialist import SpecialistAgent
 from .specialists import (
-    ResearchSpecialist,
-    MathSpecialist,
     CodeSpecialist,
-    RetrievalSpecialist,
     DebuggingSpecialist,
-    SecuritySpecialist,
+    MathSpecialist,
     OptimizationSpecialist,
+    ResearchSpecialist,
+    RetrievalSpecialist,
+    SecuritySpecialist,
 )
-from core.logger import get_logger, log
 
 _TYPED_MAP: dict[str, type] = {
     "research": ResearchSpecialist,

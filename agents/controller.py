@@ -1,7 +1,15 @@
+from __future__ import annotations
+
 import json
+from typing import TYPE_CHECKING
+
 from core.state import AgentState, ControlDecision, parse_model
 from goal_interpreter.providers.base import BaseLLMProvider
+
 from .base import BaseAgent
+
+if TYPE_CHECKING:
+    from tracing.knowledge_store import KnowledgeStore
 
 _SYSTEM = """You are the Controller in an adaptive multi-agent system.
 
@@ -41,8 +49,24 @@ class ControllerAgent(BaseAgent):
     name = "controller"
     _output_field = "control_signal"
 
-    def __init__(self, provider: BaseLLMProvider) -> None:
-        super().__init__(provider)
+    def __init__(
+        self,
+        provider: BaseLLMProvider,
+        *,
+        knowledge_store: KnowledgeStore | None = None,
+        learning_run_id: str = "",
+        learning_split: str = "unspecified",
+        learning_trial_key: str | None = None,
+        learning_trial_percent: int = 10,
+    ) -> None:
+        super().__init__(
+            provider,
+            knowledge_store=knowledge_store,
+            learning_run_id=learning_run_id,
+            learning_split=learning_split,
+            learning_trial_key=learning_trial_key,
+            learning_trial_percent=learning_trial_percent,
+        )
 
     def _build_system_prompt(self) -> str:
         return _SYSTEM
@@ -91,6 +115,12 @@ class ControllerAgent(BaseAgent):
             "=== MEMORY SUMMARY ===",
             f"Failed strategies: {len(state.memory.failed_strategies)}",
             f"Lessons learned: {len(state.memory.lessons)}",
+            "",
+            "=== CROSS-RUN KNOWLEDGE ===",
+            self._knowledge_prompt_context(state),
+            "",
+            "=== DEBATE RECOMMENDATION (advisory, not proof of success) ===",
+            state.debate_log[-1].synthesis if state.debate_log else "None",
             "",
             "Decide the next action. Return only valid JSON.",
         ])

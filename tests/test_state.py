@@ -1,11 +1,16 @@
 import pytest
 from pydantic import ValidationError
-from goal_interpreter.schema import GoalInterpretation
+
 from core.state import (
-    AgentState, Plan, Step, ExecutionResult, StepResult,
-    Critique, Reflection, Memory, MemoryEntry, ControlDecision,
+    AgentState,
+    ControlDecision,
+    Critique,
+    Memory,
+    Plan,
+    Step,
     extract_json,
 )
+from goal_interpreter.schema import GoalInterpretation
 
 # ── Fixtures ──────────────────────────────────────────────────────────────────
 

@@ -26,12 +26,28 @@ from pathlib import Path
 def _c(code: str, text: str) -> str:
     return f"\033[{code}m{text}\033[0m"
 
-GREEN  = lambda t: _c("32", t)
-YELLOW = lambda t: _c("33", t)
-RED    = lambda t: _c("31", t)
-CYAN   = lambda t: _c("36", t)
-BOLD   = lambda t: _c("1",  t)
-DIM    = lambda t: _c("2",  t)
+def GREEN(text: str) -> str:
+    return _c("32", text)
+
+
+def YELLOW(text: str) -> str:
+    return _c("33", text)
+
+
+def RED(text: str) -> str:
+    return _c("31", text)
+
+
+def CYAN(text: str) -> str:
+    return _c("36", text)
+
+
+def BOLD(text: str) -> str:
+    return _c("1", text)
+
+
+def DIM(text: str) -> str:
+    return _c("2", text)
 
 
 # ── Task definitions ──────────────────────────────────────────────────────────
@@ -168,10 +184,8 @@ TASK_SETS = {
 
 def run_all(sets: list[str], model: str, out_path: str,
             iter_overrides: dict[str, int], use_ollama: bool = False) -> None:
-    from goal_interpreter.providers.anthropic import AnthropicProvider
     from evaluation.benchmark import Benchmark, BenchmarkCase
-    from evaluation.metrics import RunMetrics
-    from visualization.graph_builder import GraphBuilder
+    from goal_interpreter.providers.anthropic import AnthropicProvider
 
     ollama_url = os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434/v1")
 
@@ -239,7 +253,6 @@ def run_all(sets: list[str], model: str, out_path: str,
 
             # Print per-iteration scores if available
             if result.metrics.iterations_required > 1:
-                from core.orchestrator import Orchestrator as _O  # just to show note
                 print(DIM("  (multi-iteration — memory and replanning active)"))
 
             set_results.append(result)
@@ -282,7 +295,6 @@ def run_all(sets: list[str], model: str, out_path: str,
 
 
 def _save_graphs(all_results: dict) -> None:
-    from visualization.graph_builder import GraphBuilder
     graphs_dir = Path("benchmark_graphs")
     graphs_dir.mkdir(exist_ok=True)
 
@@ -295,6 +307,7 @@ def _save_graphs(all_results: dict) -> None:
 # ── CLI ───────────────────────────────────────────────────────────────────────
 
 def main() -> None:
+    print("Legacy self-assessment demo, NOT an externally graded benchmark. Use orchid_bench.")
     parser = argparse.ArgumentParser(description="Run adaptive agent benchmark")
     parser.add_argument("--sets",     default="A,B,C,D",
                         help="Comma-separated task set IDs (default: A,B,C,D)")

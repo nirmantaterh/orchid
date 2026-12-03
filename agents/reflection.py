@@ -1,6 +1,8 @@
 import json
+
 from core.state import AgentState, Reflection, parse_model
 from goal_interpreter.providers.base import BaseLLMProvider
+
 from .base import BaseAgent
 
 _SYSTEM = """You are a Reflection agent in an adaptive multi-agent system.

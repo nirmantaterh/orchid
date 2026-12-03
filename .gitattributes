@@ -1,0 +1,5 @@
+# Preserve byte-level provenance across Windows and Linux checkouts.
+orchid_bench/** -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+tests/test_independent_*.py -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+tests/test_benchmark_contracts.py -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+docs/INDEPENDENT_TEST_PROTOCOL.md -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol

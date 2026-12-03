@@ -1,6 +1,7 @@
-import json
+import os
 import sqlite3
 import statistics
+import tempfile
 import time
 import uuid
 from contextlib import contextmanager
@@ -33,6 +34,8 @@ class SpanContext:
         self.reasoning: str = ""
         self.confidence: float = 0.5
         self.token_usage: int = 0
+        self.success: bool = True
+        self.error: str | None = None
 
 
 class Tracer:
@@ -50,8 +53,8 @@ class Tracer:
         trace = tracer.build(goal="...", final_action="terminate")
     """
 
-    def __init__(self, run_id: str | None = None) -> None:
-        self._run_id = run_id or uuid.uuid4().hex[:8]
+    def __init__(self, run_id: str | None = None, *, redact_errors: bool = False) -> None:
+        self._run_id = run_id or uuid.uuid4().hex
         self._start_time = time.monotonic()
         self._created_at = _now()
         self._goal: str = ""
@@ -59,6 +62,19 @@ class Tracer:
         self._pending_entries: list[AgentTraceEntry] = []
         self._closed_iterations: list[IterationTrace] = []
         self._total_tokens: int = 0
+        self._model_calls: list[dict] = []
+        self._outcome = ""
+        self._finished_at: float | None = None
+        self._redact_errors = redact_errors
+
+    @property
+    def run_id(self) -> str:
+        return self._run_id
+
+    def finish(self, outcome: str, model_calls: list[dict]) -> None:
+        self._outcome = outcome
+        self._model_calls = list(model_calls)
+        self._finished_at = time.monotonic()
 
     def set_goal(self, goal: str) -> None:
         self._goal = goal
@@ -77,7 +93,7 @@ class Tracer:
         try:
             yield span
         except Exception as exc:
-            error = str(exc)
+            error = type(exc).__name__ if self._redact_errors else str(exc)
             success = False
             raise
         finally:
@@ -95,8 +111,8 @@ class Tracer:
                 confidence=span.confidence,
                 latency_ms=round(latency_ms, 2),
                 token_usage=tokens,
-                success=success,
-                error=error,
+                success=success and span.success,
+                error=error or span.error,
                 timestamp=_now(),
             )
             self._pending_entries.append(entry)
@@ -138,29 +154,73 @@ class Tracer:
 
     def build(self, goal: str = "", final_action: str = "") -> SystemTrace:
         goal = goal or self._goal
-        total_ms = (time.monotonic() - self._start_time) * 1000
+        total_ms = ((self._finished_at or time.monotonic()) - self._start_time) * 1000
+        final_action = final_action or (
+            self._closed_iterations[-1].control_decision if self._closed_iterations else ""
+        )
+        calls = self._model_calls
         return SystemTrace(
             run_id=self._run_id,
             goal=goal,
             total_iterations=len(self._closed_iterations),
             total_latency_ms=round(total_ms, 2),
-            total_tokens=self._total_tokens,
+            total_tokens=sum(
+                c["input_tokens"] + c["output_tokens"] for c in calls
+            ) if calls else self._total_tokens,
             final_action=final_action,
+            outcome=self._outcome,
+            model_calls=calls,
+            tokens_estimated=not calls or any(c["estimated"] for c in calls),
             iterations=self._closed_iterations,
             created_at=self._created_at,
         )
 
     def save_json(self, path: str | Path) -> None:
         trace = self.build()
-        Path(path).write_text(
-            trace.model_dump_json(indent=2), encoding="utf-8"
-        )
+        path = Path(path)
+        descriptor, temporary = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as file:
+                file.write(trace.model_dump_json(indent=2))
+            os.replace(temporary, path)
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
 
     def save_sqlite(self, path: str | Path) -> None:
         trace = self.build()
-        con = sqlite3.connect(str(path))
-        cur = con.cursor()
+        con = sqlite3.connect(str(path), isolation_level=None)
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            self.write_sqlite_connection(con, trace)
+            con.commit()
+        except Exception:
+            if con.in_transaction:
+                con.rollback()
+            raise
+        finally:
+            con.close()
 
+    @staticmethod
+    def write_sqlite_connection(
+        con: sqlite3.Connection, trace: SystemTrace
+    ) -> None:
+        """Persist a raw trace outside the continual-learning database."""
+        learning_store = con.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='experiences'"
+        ).fetchone()
+        if learning_store is not None:
+            raise ValueError(
+                "Use KnowledgeStore.finalize_run() for continual-learning databases"
+            )
+        Tracer._write_sqlite_connection(con, trace)
+
+    @staticmethod
+    def _write_sqlite_connection(
+        con: sqlite3.Connection, trace: SystemTrace
+    ) -> None:
+        """Persist a trace using the caller's transaction and connection."""
+        cur = con.cursor()
         cur.execute("""
             CREATE TABLE IF NOT EXISTS runs (
                 run_id TEXT PRIMARY KEY,
@@ -196,6 +256,7 @@ class Tracer:
                 trace.final_action, trace.created_at,
             ),
         )
+        cur.execute("DELETE FROM agent_entries WHERE run_id = ?", (trace.run_id,))
         for it in trace.iterations:
             for entry in it.entries:
                 cur.execute(
@@ -210,8 +271,6 @@ class Tracer:
                         entry.timestamp,
                     ),
                 )
-        con.commit()
-        con.close()
 
     # ── Confidence analytics ──────────────────────────────────────────────────
 

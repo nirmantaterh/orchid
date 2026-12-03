@@ -1,10 +1,9 @@
 import json
-import tempfile
-import time
-from pathlib import Path
+
 import pytest
-from tracing.tracer import Tracer, _estimate_tokens
+
 from tracing.trace_schema import MemoryUpdateRecord
+from tracing.tracer import Tracer, _estimate_tokens
 
 
 def test_estimate_tokens():
@@ -28,7 +27,7 @@ def test_span_records_entry():
 def test_span_records_failure():
     tracer = Tracer()
     with pytest.raises(ValueError):
-        with tracer.agent_span("executor", "run plan", 0) as span:
+        with tracer.agent_span("executor", "run plan", 0):
             raise ValueError("execution failed")
     assert len(tracer._pending_entries) == 1
     assert tracer._pending_entries[0].success is False

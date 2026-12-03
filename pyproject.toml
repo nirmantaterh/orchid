@@ -1,18 +1,80 @@
 [build-system]
-requires = ["setuptools>=42"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "goal-interpreter"
-version = "0.1.0"
-description = "LLM-agnostic Goal Interpreter for adaptive agent systems"
+name = "orchid-orchestrator"
+version = "0.2.0"
+description = "Experimental adaptive multi-agent orchestration with bounded execution"
+readme = "README.md"
+license = "Apache-2.0"
 requires-python = ">=3.11"
 dependencies = ["pydantic>=2.0"]
 
 [project.optional-dependencies]
 anthropic = ["anthropic>=0.25"]
 openai = ["openai>=1.0"]
-dev = ["pytest>=8.0", "pydantic>=2.0"]
+dev = [
+    "pytest>=8,<10", "pytest-cov>=6,<8", "ruff>=0.14,<1",
+    "mypy>=1.19,<2", "build>=1.2,<2",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = [
+    "agents", "agents.*", "core", "core.*", "goal_interpreter",
+    "goal_interpreter.*", "evaluation", "evaluation.*",
+    "tracing", "tracing.*", "visualization", "visualization.*",
+    "orchid_bench", "orchid_bench.*", "examples", "examples.*",
+]
+exclude = [
+    "tests", "tests.*", "eval", "eval.*",
+    "orchid_bench.data", "orchid_bench.data.*",
+    "orchid_bench.sources", "orchid_bench.sources.*",
+]
+
+[tool.setuptools]
+include-package-data = false
+
+[tool.setuptools.package-data]
+orchid_bench = ["*.json", "*.md"]
+
+[tool.setuptools.exclude-package-data]
+orchid_bench = ["data/*", "data/**/*", "sources/*", "sources/**/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+markers = ["integration: opt-in external service integration", "stress: bounded offline stress scenarios"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+extend-exclude = ["eval", "orchid_bench/data"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "B", "I"]
+
+[tool.ruff.lint.per-file-ignores]
+# Preserve the independently frozen test bytes and their provenance digest.
+"tests/test_independent_contracts.py" = ["I001"]
+# Hash-frozen judge code; editing it would invalidate orchid_bench/freeze.json.
+"orchid_bench/*.py" = ["I001", "B008", "B905", "E731"]
+
+[tool.mypy]
+python_version = "3.11"
+ignore_missing_imports = true
+follow_imports = "silent"
+files = ["agents", "core", "goal_interpreter", "evaluation", "tracing", "visualization"]
+
+[[tool.mypy.overrides]]
+module = ["openai.*", "anthropic.*"]
+follow_imports = "skip"
+
+[tool.coverage.run]
+source = ["agents", "core", "goal_interpreter", "evaluation", "tracing", "visualization"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+fail_under = 90
