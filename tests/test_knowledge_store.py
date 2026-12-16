@@ -1366,6 +1366,7 @@ def test_read_only_store_rejects_every_write_with_exact_messages(tmp_path):
 ])
 def test_begin_run_guard_messages_are_exact(tmp_path, overrides, error, message):
     store = KnowledgeStore(tmp_path / "begin.sqlite")
+    overrides = dict(overrides)  # params are shared across reruns
     run_id = overrides.pop("run_id", "guard-run")
     with pytest.raises(error, match=_exact(message)):
         _begin(store, run_id, **overrides)  # type: ignore[arg-type]
