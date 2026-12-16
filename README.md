@@ -1,4 +1,23 @@
-# Orchid
+<p align="center">
+  <img src="docs/assets/orchid-hero.svg" width="100%" alt="Orchid: a controller-driven loop of planner, executor, critic, reflection and memory agents. Lessons move from observation to hypothesis to validated only after external grading.">
+</p>
+
+<p align="center">
+  <a href="https://github.com/nirmantaterh/orchid/actions/workflows/ci.yml"><img alt="CI status" src="https://github.com/nirmantaterh/orchid/actions/workflows/ci.yml/badge.svg"></a>
+  <img alt="Python 3.11 and 3.13" src="https://img.shields.io/badge/python-3.11%20%7C%203.13-3776AB?logo=python&amp;logoColor=white">
+  <img alt="Coverage gate 90 percent" src="https://img.shields.io/badge/coverage%20gate-90%25-0d9488">
+  <img alt="Secrets scanned with Gitleaks" src="https://img.shields.io/badge/secrets-gitleaks-7c3aed">
+  <a href="LICENSE"><img alt="License Apache 2.0" src="https://img.shields.io/badge/license-Apache%202.0-a21caf"></a>
+</p>
+
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="#usage">Usage</a> ·
+  <a href="#architecture">Architecture</a> ·
+  <a href="#evaluation">Evaluation</a> ·
+  <a href="docs/CONTINUAL_LEARNING.md">Continual learning</a> ·
+  <a href="#development">Development</a>
+</p>
 
 Experimental Python framework for adaptive multi-agent orchestration.
 The controller can continue, replan, request a specialist, or stop.
