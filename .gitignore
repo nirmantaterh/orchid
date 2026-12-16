@@ -25,3 +25,6 @@ results/
 /eval_comparison.log
 /reports/
 /research_notes/
+
+# Hypothesis example database (local test runs)
+.hypothesis/

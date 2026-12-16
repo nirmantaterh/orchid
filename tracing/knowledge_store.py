@@ -89,7 +89,8 @@ def _safe_text(value: str, limit: int = MAX_OBSERVATION_CHARS) -> str:
     value = "".join(char for char in value if char.isprintable() or char in "\n\t")
     value = _BEARER_RE.sub("Bearer [REDACTED]", value)
     value = _SECRET_RE.sub(_redact_secret, value)
-    return value.strip()[:limit]
+    # Strip again: a cut can end on whitespace, which a second pass would remove.
+    return value.strip()[:limit].rstrip()
 
 
 def _redact_secret(match: re.Match[str]) -> str:
