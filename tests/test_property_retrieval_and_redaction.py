@@ -16,19 +16,21 @@ common ``label = value`` shapes and from bearer headers.
 """
 
 import hashlib
+import json
 import shutil
 import sqlite3
 import tempfile
 from pathlib import Path
 
 import pytest
-from hypothesis import HealthCheck, given, settings
+from hypothesis import HealthCheck, assume, given, settings
 from hypothesis import strategies as st
 
 from tracing.knowledge_store import (
     MAX_RETRIEVAL_CHARS,
     MAX_RETRIEVAL_LESSONS,
     KnowledgeStore,
+    RetrievedLesson,
 )
 from tracing.tracer import Tracer
 
@@ -118,14 +120,67 @@ def test_retrieval_respects_every_budget_and_scope(goal, subgoals, limit, max_ch
     for lesson in found:
         assert lesson.status in {"validated", "hypothesis"}
         assert set(lesson.scope_tags) & wanted
+        stored = store.get_lesson(lesson.lesson_id)
+        assert stored is not None
+        assert (lesson.version, lesson.status, lesson.text, lesson.support_count,
+                lesson.contradiction_count) == (
+            stored["version"], stored["status"], stored["content"],
+            stored["support_count"], stored["contradiction_count"])
     hypotheses = [lesson for lesson in found if lesson.status == "hypothesis"]
     assert len(hypotheses) <= 1
     if percent == 0:
         assert not hypotheses
     if found:
-        assert len(KnowledgeStore.format_prompt_context(found)) <= MAX_RETRIEVAL_CHARS
+        assert len(KnowledgeStore.format_prompt_context(found)) <= max_chars
     if max_chars == 0 or limit == 0:
         assert found == []
+    # With room for everything and no trial, every matching validated lesson is
+    # returned, wherever it sorts among the non-matching ones.
+    query = set(KnowledgeStore.goal_features(
+        args["goal_text"], args["subgoals"], complexity=1, assumptions=[],
+        success_criteria=[])["scope_tags"])
+    everything = store.retrieve(**{**args, "limit": MAX_RETRIEVAL_LESSONS,
+                                   "max_chars": MAX_RETRIEVAL_CHARS, "trial_percent": 0})
+    assert {lesson.lesson_id for lesson in everything} == {
+        row["lesson_id"] for row in store.list_lessons(status="validated")
+        if query & set(json.loads(row["scope_json"])["tags"])}
+
+
+lessons_st = st.lists(
+    st.builds(
+        RetrievedLesson,
+        lesson_id=st.text("abcdef0123456789", min_size=1, max_size=12).map("lesson_".__add__),
+        version=st.integers(1, 50),
+        status=st.sampled_from(["validated", "hypothesis"]),
+        kind=st.sampled_from(["lesson", "failure_pattern"]),
+        text=st.text("abc xyz", min_size=1, max_size=200),
+        scope_tags=st.just(("sqlite",)),
+        support_count=st.integers(0, 9),
+        contradiction_count=st.just(0),
+    ),
+    max_size=6,
+    unique_by=lambda lesson: lesson.lesson_id,
+)
+
+
+def _context_length(lessons):
+    return len(KnowledgeStore.format_prompt_context(lessons)) if lessons else 0
+
+
+@SETTINGS
+@given(lessons=lessons_st, data=st.data())
+def test_char_cap_is_tight_and_greedy(lessons, data):
+    # Budgets near the exact size of some subset hit every off-by-one boundary.
+    subset = data.draw(st.lists(st.sampled_from(lessons), unique=True) if lessons else st.just([]))
+    max_chars = max(0, _context_length(subset) + data.draw(st.integers(-2, 2)))
+    chosen = KnowledgeStore._fit_char_cap(lessons, max_chars)
+    order = ([lesson for lesson in lessons if lesson.status == "hypothesis"]
+             + [lesson for lesson in lessons if lesson.status != "hypothesis"])
+    assert chosen == [lesson for lesson in order if lesson in chosen]
+    assert _context_length(chosen) <= max_chars
+    for skipped in (lesson for lesson in order if lesson not in chosen):
+        widened = [lesson for lesson in order if lesson in chosen or lesson is skipped]
+        assert _context_length(widened) > max_chars
 
 
 @SETTINGS
@@ -163,6 +218,8 @@ def test_generated_secrets_never_survive_sanitising(label, secret, sep, quote, b
     raw = f"{before} {label}{sep}{quote}{secret}{quote}{after}"
     cleaned = KnowledgeStore.sanitize_text(raw)
     assert secret not in cleaned
+    assume(not set(before) & set("\"':="))  # a label in the prefix could absorb ours
+    assert f"{label}{sep}{quote}[REDACTED]{quote}{after}" in cleaned
     assert KnowledgeStore.sanitize_text(f"Authorization: Bearer {secret}") .count(secret) == 0
 
 

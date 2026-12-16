@@ -1,5 +1,6 @@
 import hashlib
 import json
+import re
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 
@@ -1106,3 +1107,459 @@ def test_planner_continues_when_learning_storage_fails(
     result = agent.run(state, Tracer(run_id="planner-run"))
     assert result.current_plan is not None
     assert error_message in result.errors
+
+
+def _exact(message: str) -> str:
+    return f"^{re.escape(message)}$"
+
+
+def _lesson_by_text(store: KnowledgeStore, text: str) -> RetrievedLesson:
+    row = next(row for row in store.list_lessons() if row["content"] == text)
+    return RetrievedLesson(
+        lesson_id=str(row["lesson_id"]), version=int(row["version"]),
+        status=row["status"], kind=str(row["kind"]), text=text,
+        scope_tags=tuple(json.loads(str(row["scope_json"]))["tags"]),
+        support_count=int(row["support_count"]),
+        contradiction_count=int(row["contradiction_count"]),
+    )
+
+
+def test_trial_assignment_is_pinned_so_frozen_experiments_stay_reproducible():
+    trial = [i for i in range(200) if KnowledgeStore._is_trial_run(f"evaluation-seed-{i}", 10)]
+    assert trial == [36, 38, 47, 72, 85, 87, 90, 98, 110, 113, 114, 118, 119, 129, 133,
+                     134, 136, 144, 147, 157, 164, 170, 175, 190, 192]
+
+
+def test_trial_hypothesis_is_the_closest_scope_match(tmp_path):
+    store = KnowledgeStore(tmp_path / "rank.sqlite", trusted_graders={"trusted-test-grader"})
+    narrow, broad = "Narrow sqlite lesson", "Broad sqlite lesson"
+    _complete_run(store, "run-narrow", text=narrow, scope_tags=["sqlite"])
+    _complete_run(store, "run-broad", text=broad,
+                  scope_tags=["sqlite", "database", "index", "cache"])
+    for text, run_id in ((narrow, "run-narrow"), (broad, "run-broad")):
+        _grade(store, _lesson_by_text(store, text).lesson_id, run_id, run_id)
+    args = dict(goal_text="sqlite", subgoals=[], agent_name="planner", split="development")
+    # "run-8" hashes to trial bucket 10: outside the default 10% trial share.
+    assert store.retrieve(run_id="run-8", **args) == []
+    assert store.retrieve(run_id="run-8", trial_percent=100, limit=1, **args) == [
+        _lesson_by_text(store, narrow)]
+
+
+def test_exposures_skip_holdout_and_edited_lessons(tmp_path):
+    store = KnowledgeStore(tmp_path / "exp.sqlite", trusted_graders={"trusted-test-grader"})
+    _complete_run(store, "run-a", text="Prefer concise sqlite notes")
+    real = _lesson_by_text(store, "Prefer concise sqlite notes")
+    edited = RetrievedLesson(**{**real.__dict__, "text": "Edited after grading"})
+
+    def exposures():
+        con = sqlite3.connect(store.path)
+        try:
+            return con.execute(
+                "SELECT lesson_id,lesson_version,split FROM retrieval_exposures").fetchall()
+        finally:
+            con.close()
+
+    store.record_exposures(run_id="run-a", agent_name="planner", split="holdout",
+                           lessons=[real])
+    assert exposures() == []
+    store.record_exposures(run_id="run-a", agent_name="planner", split="development",
+                           lessons=[edited, real])
+    assert exposures() == [(real.lesson_id, real.version, "development")]
+
+
+@pytest.mark.parametrize("field, value, message", [
+    ("run_id", "  ", "run_id must be non-empty"),
+    ("agent_name", "\t", "agent_name must be non-empty"),
+    ("split", "test", "split must be development, holdout, or unspecified"),
+])
+def test_blank_identities_are_rejected_by_retrieval_and_exposure(tmp_path, field, value, message):
+    store = KnowledgeStore(tmp_path / "ids.sqlite", trusted_graders={"trusted-test-grader"})
+    base = {"run_id": "r", "agent_name": "planner", "split": "development", field: value}
+    with pytest.raises(ValueError, match=_exact(message)):
+        store.retrieve(goal_text="sqlite", subgoals=[], **base)
+    with pytest.raises(ValueError, match=_exact(message)):
+        store.record_exposures(lessons=[], **base)
+
+
+def test_retrieval_guard_messages(tmp_path):
+    store = KnowledgeStore(tmp_path / "guards.sqlite", trusted_graders={"trusted-test-grader"})
+    base = dict(subgoals=[], run_id="r", agent_name="planner")
+    with pytest.raises(ValueError, match=_exact("goal_text and subgoals must be text")):
+        store.retrieve(goal_text=5, split="development", **base)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match=_exact("trial_percent must be an integer from 0 to 100")):
+        store.retrieve(goal_text="x", split="development", trial_percent=101, **base)
+    with pytest.raises(PermissionError,
+                       match=_exact("holdout retrieval requires a read-only knowledge store")):
+        store.retrieve(goal_text="x", split="holdout", **base)
+    with pytest.raises(ValueError, match=_exact("value must be text")):
+        KnowledgeStore.sanitize_text(5)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match=_exact("limit must be a non-negative integer")):
+        KnowledgeStore.sanitize_text("x", -1)
+
+
+def test_busy_detection_uses_error_code_or_message():
+    from tracing.knowledge_store import _is_busy
+
+    def error(message: str, code: int | None = None) -> sqlite3.OperationalError:
+        exc = sqlite3.OperationalError(message)
+        if code is not None:
+            exc.sqlite_errorcode = code  # type: ignore[attr-defined]
+        return exc
+
+    assert _is_busy(error("disk I/O error", sqlite3.SQLITE_BUSY))
+    assert _is_busy(error("disk I/O error", sqlite3.SQLITE_LOCKED))
+    assert _is_busy(error("database is locked"))
+    assert _is_busy(error("database is BUSY"))
+    assert not _is_busy(error("no such table: lessons"))
+    assert not _is_busy(error("no such table: lessons", sqlite3.SQLITE_ERROR))
+
+
+def test_goal_features_counts_tags_and_bounds():
+    goal = " ".join(f"topic{i:02d}" for i in range(40))
+    features = KnowledgeStore.goal_features(
+        goal, ["sqlite index"], complexity=10, assumptions=["a"], success_criteria=["b", "c"])
+    tags = features.pop("scope_tags")
+    assert features == {"complexity": 10, "subgoal_count": 1, "assumption_count": 1,
+                        "success_criteria_count": 2}
+    assert tags == sorted([*(f"topic{i:02d}" for i in range(40)), "sqlite", "index"])[:32]
+    assert KnowledgeStore.goal_features("x", [], complexity=1, assumptions=[],
+                                        success_criteria=[])["complexity"] == 1
+    for complexity in (0, 11):
+        with pytest.raises(ValueError, match=_exact("complexity must be an integer from 1 to 10")):
+            KnowledgeStore.goal_features("x", [], complexity=complexity, assumptions=[],
+                                         success_criteria=[])
+    with pytest.raises(ValueError, match=_exact("goal feature inputs must be text")):
+        KnowledgeStore.goal_features("x", [3], complexity=1, assumptions=[],  # type: ignore[list-item]
+                                     success_criteria=[])
+
+
+def test_list_lessons_limit_bounds_and_nested_backup(tmp_path):
+    store = KnowledgeStore(tmp_path / "list.sqlite", trusted_graders={"trusted-test-grader"})
+    _complete_run(store, "run-a", text="Prefer concise sqlite notes")
+    assert len(store.list_lessons(limit=1)) == len(store.list_lessons(limit=1000)) == 1
+    for limit in (0, 1001):
+        with pytest.raises(ValueError, match=_exact("limit must be between 1 and 1000")):
+            store.list_lessons(limit=limit)
+    target = store.backup_to(tmp_path / "a" / "b" / "snap.sqlite")
+    assert target.exists()
+    with pytest.raises(FileExistsError, match="snap.sqlite"):
+        store.backup_to(target)
+
+
+# ── Stored-value and guard contracts (target surviving mutants) ──────────────
+
+def _canonical(value: object) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def _sha(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _rows(store: KnowledgeStore, sql: str) -> list[sqlite3.Row]:
+    con = sqlite3.connect(store.path)
+    con.row_factory = sqlite3.Row
+    try:
+        return con.execute(sql).fetchall()
+    finally:
+        con.close()
+
+
+def _experience(store: KnowledgeStore, run_id: str) -> dict[str, object]:
+    return next(row for row in store.list_experiences() if row["run_id"] == run_id)
+
+
+def _entry_trace(run_id: str):
+    from tracing.trace_schema import AgentTraceEntry, IterationTrace, SystemTrace
+
+    def entry(name: str, **extra: object) -> AgentTraceEntry:
+        return AgentTraceEntry(
+            agent_name=name, iteration=0, input_summary="raw in",
+            output_summary="raw out", reasoning="raw why", **extra,
+        )
+
+    return SystemTrace(
+        run_id=run_id, goal="raw secret goal",
+        iterations=[IterationTrace(iteration=0, agents_run=["planner", "executor"], entries=[
+            entry("planner"),
+            entry("executor", success=False, error="Traceback secret"),
+        ])],
+    )
+
+
+def _begin(store: KnowledgeStore, run_id: str, **overrides: object) -> None:
+    kwargs: dict[str, object] = {
+        "split": "development", "max_seconds": 60, "task_id": "task-1",
+        "task_group_id": "group-1", "environment_fingerprint": "env-v1",
+    }
+    kwargs.update(overrides)
+    store.begin_run(run_id, **kwargs)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(("kwargs", "error", "message"), [
+    ({"read_only": 1}, ValueError, "read_only must be a boolean"),
+    ({"busy_timeout_seconds": True}, ValueError, "busy_timeout_seconds must be finite and positive"),
+    ({"busy_timeout_seconds": 0}, ValueError, "busy_timeout_seconds must be finite and positive"),
+    ({"busy_timeout_seconds": float("nan")}, ValueError,
+     "busy_timeout_seconds must be finite and positive"),
+    ({"busy_timeout_seconds": "1"}, ValueError, "busy_timeout_seconds must be finite and positive"),
+    ({"max_busy_retries": -1}, ValueError, "max_busy_retries must be a non-negative integer"),
+    ({"max_busy_retries": True}, ValueError, "max_busy_retries must be a non-negative integer"),
+    ({"path": "  "}, ValueError, "path must be a non-empty string or Path"),
+    ({"path": 5}, ValueError, "path must be a non-empty string or Path"),
+    ({"trusted_graders": ["grader"]}, ValueError, "trusted_graders must be a set of grader IDs"),
+    ({"trusted_graders": {" "}}, ValueError, "trusted grader IDs must be non-empty strings"),
+])
+def test_store_configuration_errors_are_exact(tmp_path, kwargs, error, message):
+    kwargs = {"path": tmp_path / "config.sqlite", **kwargs}
+    with pytest.raises(error, match=_exact(message)):
+        KnowledgeStore(**kwargs)
+
+
+def test_store_defaults_connection_pragmas_and_nested_creation(tmp_path):
+    store = KnowledgeStore(tmp_path / "a" / "b" / "nested.sqlite")
+    assert (store.busy_timeout_seconds, store.max_busy_retries) == (30.0, 3)
+    fast = KnowledgeStore(tmp_path / "fast.sqlite", busy_timeout_seconds=0.05)
+    for candidate, expected in ((store, 30000), (fast, 50)):
+        con = candidate._connect()
+        try:
+            assert con.execute("PRAGMA busy_timeout").fetchone()[0] == expected
+            assert con.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+        finally:
+            con.close()
+    missing = tmp_path / "missing.sqlite"
+    with pytest.raises(FileNotFoundError) as excinfo:
+        KnowledgeStore(missing, read_only=True)
+    assert excinfo.value.args == (missing.resolve(),)
+
+
+def test_read_only_store_rejects_every_write_with_exact_messages(tmp_path):
+    path = tmp_path / "ro.sqlite"
+    KnowledgeStore(path)
+    store = KnowledgeStore(path, read_only=True)
+    message = _exact("knowledge store is read-only")
+    with pytest.raises(PermissionError, match=message):
+        store._write(lambda con: None)
+    with pytest.raises(PermissionError, match=message):
+        store.begin_run("ro-run", split="development", max_seconds=60)
+    with pytest.raises(PermissionError, match=message):
+        store.finalize_run("ro-run", _entry_trace("ro-run"), {}, [])
+    with pytest.raises(PermissionError,
+                       match=_exact("cannot create a backup from a read-only store")):
+        store.backup_to(tmp_path / "copy.sqlite")
+
+
+@pytest.mark.parametrize(("overrides", "error", "message"), [
+    ({"run_id": ""}, ValueError, "run_id must be non-empty"),
+    ({"run_id": None}, ValueError, "run_id must be non-empty"),
+    ({"split": "bogus"}, ValueError, "split must be development, holdout, or unspecified"),
+    ({"split": "holdout"}, PermissionError, "holdout runs must not write to the knowledge store"),
+    ({"grade_eligible": 1}, ValueError, "grade_eligible must be a boolean"),
+    ({"task_group_id": " "}, ValueError,
+     "task_id, task_group_id, and environment_fingerprint must be provided together"),
+    ({"task_group_id": None}, ValueError,
+     "task_id, task_group_id, and environment_fingerprint must be provided together"),
+    ({"max_seconds": 0}, ValueError, "max_seconds must be finite and positive"),
+    ({"max_seconds": float("nan")}, ValueError, "max_seconds must be finite and positive"),
+    ({"max_seconds": True}, ValueError, "max_seconds must be finite and positive"),
+    ({"max_seconds": "60"}, ValueError, "max_seconds must be finite and positive"),
+])
+def test_begin_run_guard_messages_are_exact(tmp_path, overrides, error, message):
+    store = KnowledgeStore(tmp_path / "begin.sqlite")
+    run_id = overrides.pop("run_id", "guard-run")
+    with pytest.raises(error, match=_exact(message)):
+        _begin(store, run_id, **overrides)  # type: ignore[arg-type]
+    assert store.list_experiences() == []
+
+
+def test_begin_run_stores_lease_defaults_and_utc_timestamps(tmp_path):
+    import time
+
+    store = KnowledgeStore(tmp_path / "lease.sqlite")
+    before = time.time()
+    store.begin_run("lease-run", split="unspecified", max_seconds=100)
+    after = time.time()
+    row = _experience(store, "lease-run")
+    assert before + 160 <= row["lease_until"] <= after + 160
+    assert (row["status"], row["split"], row["grade_eligible"]) == ("running", "unspecified", 0)
+    assert (row["task_id"], row["task_group_id"], row["environment_fingerprint"]) == (None,) * 3
+    assert str(row["started_at"]).endswith("+00:00")
+
+
+def test_finalize_guards_and_run_state_messages_are_exact(tmp_path):
+    path = tmp_path / "finalize.sqlite"
+    store = KnowledgeStore(path)
+    with pytest.raises(ValueError, match=_exact("run_id must be non-empty")):
+        store.finalize_run("", _entry_trace(""), {}, [])
+    with pytest.raises(ValueError,
+                       match=_exact("trace run_id does not match experience run_id")):
+        store.finalize_run("run-a", _entry_trace("run-b"), {}, [])
+    with pytest.raises(KeyError, match="'run ghost was not started in the knowledge store'"):
+        store.finalize_run("ghost", _entry_trace("ghost"), {}, [])
+
+    _begin(store, "late-run", max_seconds=1)
+    con = sqlite3.connect(path)
+    con.execute("UPDATE experiences SET lease_until=0 WHERE run_id='late-run'")
+    con.commit()
+    con.close()
+    store = KnowledgeStore(path)
+    late = _experience(store, "late-run")
+    assert late["status"] == "interrupted"
+    assert str(late["finished_at"]).endswith("+00:00")
+    with pytest.raises(RuntimeError, match=_exact("cannot finalize an interrupted run")):
+        store.finalize_run("late-run", _entry_trace("late-run"), {}, [])
+
+    _begin(store, "done-run")
+    store.finalize_run("done-run", _entry_trace("done-run"), {}, [])
+    with pytest.raises(RuntimeError,
+                       match=_exact("cannot finalize a run that is not running")):
+        store.finalize_run("done-run", _entry_trace("done-run"), {}, [])
+
+
+@pytest.mark.parametrize(("field", "value", "message"), [
+    ("call_count", -1, "call_count must be a non-negative integer"),
+    ("call_count", True, "call_count must be a non-negative integer"),
+    ("total_latency_ms", -0.5, "total_latency_ms must be finite and non-negative"),
+    ("total_latency_ms", float("nan"), "total_latency_ms must be finite and non-negative"),
+    ("total_latency_ms", True, "total_latency_ms must be finite and non-negative"),
+    ("total_latency_ms", "1", "total_latency_ms must be finite and non-negative"),
+])
+def test_finalize_metric_guards_are_exact(tmp_path, field, value, message):
+    store = KnowledgeStore(tmp_path / "metrics.sqlite")
+    _begin(store, "metric-run")
+    with pytest.raises(ValueError, match=_exact(message)):
+        store.finalize_run("metric-run", _entry_trace("metric-run"), {field: value}, [])
+    assert _experience(store, "metric-run")["status"] == "running"
+
+
+def test_finalize_defaults_for_an_empty_experience(tmp_path):
+    store = KnowledgeStore(tmp_path / "defaults.sqlite")
+    _begin(store, "empty-run")
+    store.finalize_run("empty-run", _entry_trace("empty-run"), {}, [])
+    row = _experience(store, "empty-run")
+    assert {key: row[key] for key in (
+        "status", "lease_until", "goal_features_json", "plan_actions_json",
+        "internal_outcome", "call_records_json", "call_count", "total_latency_ms",
+    )} == {
+        "status": "completed", "lease_until": 0, "goal_features_json": "{}",
+        "plan_actions_json": "{}", "internal_outcome": "unknown",
+        "call_records_json": "[]", "call_count": 0, "total_latency_ms": 0.0,
+    }
+    assert str(row["finished_at"]).endswith("+00:00")
+    assert _rows(store, "SELECT goal FROM runs")[0]["goal"] == "{}"
+
+
+def test_finalize_stores_canonical_experience_and_scrubbed_trace(tmp_path):
+    store = KnowledgeStore(tmp_path / "stored.sqlite")
+    _begin(store, "full-run")
+    trace = _entry_trace("full-run")
+    features = {"zeta": 1, "alpha": "café", "scope_tags": ["sqlite"]}
+    store.finalize_run("full-run", trace, {
+        "goal_features": features, "plan_actions": {"b": [1], "a": "é"},
+        "internal_outcome": "succeeded", "call_records": [{"z": 1, "a": 2}],
+        "call_count": 3, "total_latency_ms": 0.5,
+    }, [])
+    row = _experience(store, "full-run")
+    assert row["goal_features_json"] == _canonical(features)
+    assert row["plan_actions_json"] == _canonical({"b": [1], "a": "é"})
+    assert row["call_records_json"] == _canonical([{"z": 1, "a": 2}])
+    assert (row["internal_outcome"], row["call_count"], row["total_latency_ms"]) == (
+        "succeeded", 3, 0.5)
+    assert _rows(store, "SELECT goal FROM runs")[0]["goal"] == _canonical(features)
+    entries = _rows(store, "SELECT agent_name,success,error,reasoning FROM agent_entries ORDER BY id")
+    assert [tuple(entry) for entry in entries] == [
+        ("planner", 1, None, ""), ("executor", 0, "error", ""),
+    ]
+    # The caller's trace is copied, never scrubbed in place.
+    assert trace.goal == "raw secret goal"
+    planner, executor = trace.iterations[0].entries
+    assert (planner.input_summary, planner.output_summary, planner.reasoning) == (
+        "raw in", "raw out", "raw why")
+    assert executor.error == "Traceback secret"
+
+
+def test_observations_get_canonical_ids_scope_and_evidence(tmp_path):
+    store = KnowledgeStore(tmp_path / "observe.sqlite")
+    _begin(store, "obs-run")
+    numbered = [f"t{i:02d}" for i in range(40)]
+    tags = ["B", "a" * 150, 5, "  ", "b", *numbered]
+    store.finalize_run("obs-run", _entry_trace("obs-run"), {"goal_features": {"scope_tags": tags}}, [
+        {"text": 5}, {"text": "   "},
+        {"text": "Keep tests small"},
+        {"text": "Odd kind", "kind": "bogus", "iteration": 2},
+        {"text": "Known failure", "kind": "failure_pattern"},
+    ])
+    scope_json = _canonical({"tags": sorted({"a" * 100, "b", *numbered})[:32]})
+    lessons = {row["content"]: row for row in store.list_lessons()}
+    assert set(lessons) == {"Keep tests small", "Odd kind", "Known failure"}
+    for text, kind, iteration in (
+        ("Keep tests small", "lesson", 0), ("Odd kind", "lesson", 2),
+        ("Known failure", "failure_pattern", 0),
+    ):
+        lesson = lessons[text]
+        content_hash = _sha(text.casefold())
+        lesson_id = "lesson_" + _sha(_canonical([content_hash, kind, scope_json]))
+        assert (lesson["lesson_id"], lesson["kind"], lesson["scope_json"]) == (
+            lesson_id, kind, scope_json)
+        [evidence] = store.list_evidence(lesson_id)
+        assert evidence["evidence_id"] == "obs_" + _sha(f"obs-run\0{iteration}\0{lesson_id}")
+        assert (evidence["source_type"], evidence["verdict"], evidence["split"],
+                evidence["task_id"], evidence["task_group_id"],
+                evidence["environment_fingerprint"], evidence["lesson_version"],
+                evidence["content_hash"]) == (
+            "reflection", "observation", "development", "task-1", "group-1",
+            "env-v1", 0, content_hash)
+
+
+@pytest.mark.parametrize("features", [["sqlite"], {"scope_tags": "sqlite"}])
+def test_malformed_goal_features_give_an_empty_scope(tmp_path, features):
+    store = KnowledgeStore(tmp_path / "scope.sqlite")
+    _begin(store, "scope-run")
+    store.finalize_run("scope-run", _entry_trace("scope-run"),
+                       {"goal_features": features}, [{"text": "Scoped lesson"}])
+    [lesson] = store.list_lessons()
+    assert lesson["scope_json"] == '{"tags":[]}'
+
+
+def test_write_retries_busy_errors_with_capped_backoff(tmp_path, monkeypatch):
+    import tracing.knowledge_store as knowledge_store
+
+    store = KnowledgeStore(tmp_path / "retry.sqlite", max_busy_retries=5)
+    sleeps: list[float] = []
+    monkeypatch.setattr(knowledge_store.time, "sleep", sleeps.append)
+    calls: list[int] = []
+
+    def fail(message: str):
+        def operation(con: sqlite3.Connection) -> None:
+            calls.append(1)
+            raise sqlite3.OperationalError(message)
+        return operation
+
+    with pytest.raises(sqlite3.OperationalError, match="database is locked"):
+        store._write(fail("database is locked"))
+    assert len(calls) == 6
+    assert sleeps == pytest.approx([0.02, 0.04, 0.08, 0.16, 0.2])
+    calls.clear()
+    sleeps.clear()
+    with pytest.raises(sqlite3.OperationalError, match="no such table"):
+        store._write(fail("no such table"))
+    assert (len(calls), sleeps) == (1, [])
+
+
+def test_lesson_status_filters_and_default_listing_limit(tmp_path):
+    store = KnowledgeStore(tmp_path / "statuses.sqlite")
+    for status in ("observation", "hypothesis", "validated", "retired", "refuted"):
+        assert store.list_lessons(status=status) == []  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match=_exact("invalid lesson status")):
+        store.list_lessons(status="bogus")  # type: ignore[arg-type]
+    _begin(store, "many-run")
+    store.finalize_run("many-run", _entry_trace("many-run"), {},
+                       [{"text": f"Lesson number {i}"} for i in range(101)])
+    assert len(store.list_lessons()) == 100
+    assert len(store.list_lessons(status="observation", limit=1000)) == 101
+    store.record_exposures(run_id="many-run", agent_name="planner",
+                           split="unspecified", lessons=[])
+
+
+def test_bearer_tokens_are_replaced_exactly():
+    assert KnowledgeStore.sanitize_text("use Bearer abc123") == "use Bearer [REDACTED]"

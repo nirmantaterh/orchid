@@ -13,6 +13,7 @@ integrity_check, idempotent regrades, grade-record reuse with different
 content, ineligible and unspecified runs, and untrusted graders in one test.
 """
 
+import re
 import sqlite3
 import tempfile
 from pathlib import Path
@@ -58,6 +59,10 @@ def expected_status(status: str, support: set, contra: set) -> str:
     return status
 
 
+def _raises_exactly(exc: type[BaseException], message: str):
+    return pytest.raises(exc, match=f"^{re.escape(message)}$")
+
+
 class LessonLifecycleMachine(RuleBasedStateMachine):
     def __init__(self) -> None:
         super().__init__()
@@ -80,14 +85,13 @@ class LessonLifecycleMachine(RuleBasedStateMachine):
 
     # -- helpers ---------------------------------------------------------
     def _complete(self, group: str, env: str, *, eligible: bool, split: str,
-                  observe: bool = True) -> str:
+                  observe: bool = True, identity: bool = True) -> str:
         self.run_counter += 1
         run_id = f"run-{self.run_counter}"
-        self.store.begin_run(
-            run_id, split=split, max_seconds=60, task_id=f"task-{group}-{env}",
-            task_group_id=group, environment_fingerprint=env,
-            grade_eligible=eligible,
-        )
+        ids = (dict(task_id=f"task-{group}-{env}", task_group_id=group,
+                    environment_fingerprint=env) if identity else {})
+        self.store.begin_run(run_id, split=split, max_seconds=60,
+                             grade_eligible=eligible, **ids)
         tracer = Tracer(run_id=run_id)
         tracer.set_goal("not persisted as raw text")
         tracer.finish("succeeded", [])
@@ -137,6 +141,13 @@ class LessonLifecycleMachine(RuleBasedStateMachine):
         run_id = self._complete(group, env, eligible=True, split="development")
         self.runs.append({"run_id": run_id, "group": group, "env": env})
 
+    @rule(group=st.sampled_from(GROUPS), env=st.sampled_from(ENVS))
+    def complete_eligible_run_without_identity(self, group, env):
+        """The first grade records the task identity; later grades must match it."""
+        run_id = self._complete(group, env, eligible=True, split="development",
+                                identity=False)
+        self.runs.append({"run_id": run_id, "group": group, "env": env})
+
     @precondition(lambda self: bool(self.runs))
     @rule(data=st.data(), verdict=st.sampled_from(
         ["support"] * 4 + ["contradict", "inconclusive"]))
@@ -173,6 +184,10 @@ class LessonLifecycleMachine(RuleBasedStateMachine):
         self.status = expected_status(self.status, self.support, self.contra)
         assert returned == self.status
         assert self._external_rows() == before + 1
+        recorded = {e["run_id"]: e for e in self.store.list_experiences()}[run["run_id"]]
+        assert (recorded["task_id"], recorded["task_group_id"],
+                recorded["environment_fingerprint"]) == (
+            f"task-{run['group']}-{run['env']}", run["group"], run["env"])
         self.history.append(self.status)
         self.grades.append({"run": run, "verdict": verdict, "record_id": record_id,
                             "status_after": self.status})
@@ -192,7 +207,7 @@ class LessonLifecycleMachine(RuleBasedStateMachine):
         grade = data.draw(st.sampled_from(self.grades))
         other = "contradict" if grade["verdict"] != "contradict" else "support"
         before = self._external_rows()
-        with pytest.raises(ValueError, match="reused"):
+        with _raises_exactly(ValueError, "grade record id was reused with different content"):
             self._grade_call(grade["run"], other, grade["record_id"])
         assert self._external_rows() == before
 
@@ -201,7 +216,7 @@ class LessonLifecycleMachine(RuleBasedStateMachine):
     def untrusted_grader_is_rejected(self, data):
         run = data.draw(st.sampled_from(self.runs))
         before = self._external_rows()
-        with pytest.raises(PermissionError):
+        with _raises_exactly(PermissionError, "grader is not in the trusted grader allowlist"):
             self._grade_call(run, "support", "untrusted-record", grader="not-trusted")
         assert self._external_rows() == before
 
@@ -211,7 +226,7 @@ class LessonLifecycleMachine(RuleBasedStateMachine):
         if self.lesson_id is None:
             return
         before = self._external_rows()
-        with pytest.raises(ValueError, match="eligible"):
+        with _raises_exactly(ValueError, "run is not eligible for learning grades"):
             self._grade_call({"run_id": run_id, "group": group, "env": env},
                              "support", f"inel-{run_id}")
         assert self._external_rows() == before
@@ -222,9 +237,52 @@ class LessonLifecycleMachine(RuleBasedStateMachine):
         if self.lesson_id is None:
             return
         before = self._external_rows()
-        with pytest.raises(ValueError):
+        with _raises_exactly(ValueError, "only development runs may update lesson status"):
             self._grade_call({"run_id": run_id, "group": group, "env": env},
                              "support", f"unspec-{run_id}")
+        assert self._external_rows() == before
+
+    @precondition(lambda self: bool(self.grades))
+    @rule(data=st.data())
+    def grade_with_another_identity_is_rejected(self, data):
+        run = dict(data.draw(st.sampled_from(self.grades))["run"], env="env-other")
+        before = self._external_rows()
+        with _raises_exactly(ValueError, "grade task/environment identity does not match run"):
+            self._grade_call(run, "support", f"mismatch-{run['run_id']}")
+        assert self._external_rows() == before
+
+    @precondition(lambda self: self.lesson_id is not None)
+    @rule()
+    def unfinished_or_unknown_runs_cannot_be_graded(self):
+        self.run_counter += 1
+        unfinished = {"run_id": f"run-{self.run_counter}", "group": "g0", "env": "env-a"}
+        self.store.begin_run(unfinished["run_id"], split="development", max_seconds=60,
+                             task_id="task-g0-env-a", task_group_id="g0",
+                             environment_fingerprint="env-a", grade_eligible=True)
+        before = self._external_rows()
+        for run in (unfinished, dict(unfinished, run_id="never-started")):
+            with _raises_exactly(ValueError, "external grades require a completed recorded run"):
+                self._grade_call(run, "support", f"early-{run['run_id']}")
+        assert self._external_rows() == before
+
+    @precondition(lambda self: bool(self.runs))
+    @rule(data=st.data(), field=st.sampled_from([
+        "run_id", "grader_version", "source_record_id", "task_id", "task_group_id",
+        "environment_fingerprint"]), value=st.sampled_from(["", "   ", "\t\n", None, 7]))
+    def malformed_grades_are_rejected(self, data, field, value):
+        run = data.draw(st.sampled_from(self.runs))
+        good = dict(
+            lesson_id=self.lesson_id, run_id=run["run_id"], verdict="support",
+            grader_id=GRADER, grader_version="1", source_record_id="malformed",
+            task_id=f"task-{run['group']}-{run['env']}", task_group_id=run["group"],
+            environment_fingerprint=run["env"])
+        before = self._external_rows()
+        with _raises_exactly(ValueError, "grade provenance fields must be non-empty strings"):
+            self.store.record_external_grade(**{**good, field: value})
+        with _raises_exactly(ValueError, "verdict must be support, contradict, or inconclusive"):
+            self.store.record_external_grade(**{**good, "verdict": "maybe"})
+        with pytest.raises(KeyError, match="^'unknown lesson lesson_missing'$"):
+            self.store.record_external_grade(**{**good, "lesson_id": "lesson_missing"})
         assert self._external_rows() == before
 
     @rule()

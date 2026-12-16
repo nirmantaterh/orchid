@@ -86,5 +86,5 @@ def test_truncated_json_is_never_repaired(payload, cut):
 
 @pytest.mark.parametrize("blank", [None, 3, [], b"{}", "", "  \n\t"])
 def test_non_text_and_blank_inputs_are_rejected(blank):
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="^Expected a non-empty text response$"):
         extract_json(blank)  # type: ignore[arg-type]
