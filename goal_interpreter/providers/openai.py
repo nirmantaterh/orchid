@@ -1,3 +1,5 @@
+import re
+
 from .base import BaseLLMProvider
 from .runtime import ProviderResponseError, validate_generation_limits
 
@@ -30,12 +32,15 @@ class OpenAIProvider(BaseLLMProvider):
     def generate_bounded(self, system, user, *, timeout, max_output_tokens) -> str:
         validate_generation_limits(timeout, max_output_tokens)
         self.last_usage = None
-        kwargs = {}
+        kwargs: dict[str, object] = {}
         if self._ollama_options is not None:
             kwargs["extra_body"] = {"options": {
                 **self._ollama_options,
                 "num_predict": min(self._max_output_tokens, max_output_tokens),
             }}
+            # Task answer formats must not override internal JSON-only role messages.
+            if re.search(r"\b(?:return|output) only valid json\b", system, re.IGNORECASE):
+                kwargs["response_format"] = {"type": "json_object"}
         response = self._client.chat.completions.create(
             model=self._model,
             messages=[

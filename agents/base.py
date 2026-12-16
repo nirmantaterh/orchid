@@ -14,6 +14,24 @@ if TYPE_CHECKING:
     from tracing.tracer import Tracer
 
 
+def _repair_note(exc: Exception) -> str:
+    """Describe a rejected reply by error location and type only, never by its content."""
+    problems: list[str] = []
+    errors = getattr(exc, "errors", None)
+    if callable(errors):
+        try:
+            for item in errors()[:5]:
+                where = ".".join(str(part) for part in item.get("loc", ())) or "reply"
+                problems.append(f"{where}: {item.get('type', 'invalid')}")
+        except Exception:
+            problems = []
+    detail = "; ".join(problems) or type(exc).__name__
+    return (
+        "\n\nYour previous reply was rejected (" + detail + "). Reply again with one "
+        "JSON object that matches the schema in your instructions exactly."
+    )
+
+
 class BaseAgent(ABC):
     """
     All agents share this contract:
@@ -57,6 +75,10 @@ class BaseAgent(ABC):
 
     @abstractmethod
     def _apply(self, raw: str, state: AgentState) -> AgentState: ...
+
+    # Extra calls allowed after an unparseable reply; each repeats the prompt with the
+    # validation errors so the model can correct its own output.
+    parse_repairs: int = 0
 
     # Subclasses declare which AgentState field they write their output to.
     _output_field: str = ""
@@ -181,13 +203,19 @@ class BaseAgent(ABC):
             return self._failure(state, "PREREQ_MISSING", span)
         raw = self._provider.generate(system, user)
         self._record_knowledge_exposure()
-        try:
-            cleaned = extract_json(raw)
-            updated = self._apply(cleaned, state)
-        except (ValueError, TypeError):
-            return self._attach_knowledge_errors(
-                self._failure(state, "PARSE_ERROR", span)
-            )
+        attempt = 0
+        while True:
+            try:
+                cleaned = extract_json(raw)
+                updated = self._apply(cleaned, state)
+                break
+            except (ValueError, TypeError) as exc:
+                if attempt >= self.parse_repairs:
+                    return self._attach_knowledge_errors(
+                        self._failure(state, "PARSE_ERROR", span)
+                    )
+                attempt += 1
+                raw = self._provider.generate(system, user + _repair_note(exc))
         confidence = self._get_confidence(updated)
         if span is not None:
             span.confidence = confidence

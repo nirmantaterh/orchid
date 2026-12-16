@@ -3,6 +3,10 @@ name: Private benchmark contracts
 on:
   workflow_dispatch:
     inputs:
+      candidate_sha:
+        description: Full lowercase SHA of the reviewed candidate commit
+        required: true
+        type: string
       fixture_sha256:
         description: SHA-256 fingerprint of the trusted private fixture snapshot
         required: true
@@ -22,12 +26,34 @@ jobs:
     runs-on: [self-hosted, linux, orchid-private-benchmark]
     environment: private-benchmark
     timeout-minutes: 20
+    outputs:
+      tested_sha: ${{ steps.revision.outputs.tested_sha }}
     env:
+      CANDIDATE_SHA: ${{ inputs.candidate_sha }}
       FIXTURE_SHA256: ${{ inputs.fixture_sha256 }}
     steps:
+      - name: Validate candidate and snapshot pins
+        shell: bash
+        run: |
+          if [[ ! "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ || ! "$FIXTURE_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "Full lowercase candidate and snapshot hashes are required." >&2
+            exit 1
+          fi
       - uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.candidate_sha }}
           persist-credentials: false
+      - name: Record tested revision
+        id: revision
+        shell: bash
+        run: |
+          TESTED_SHA="$(git rev-parse HEAD)"
+          if [[ "$TESTED_SHA" != "$CANDIDATE_SHA" ]]; then
+            echo "Checkout does not match the reviewed candidate." >&2
+            exit 1
+          fi
+          printf 'tested_sha=%s\n' "$TESTED_SHA" >> "$GITHUB_OUTPUT"
+          printf 'Tested commit: `%s`\n' "$TESTED_SHA" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
@@ -39,6 +65,24 @@ jobs:
           PRIVATE_CHECKOUT="$(mktemp -d "$RUNNER_TEMP/orchid-private.XXXXXXXX")"
           printf 'PRIVATE_CHECKOUT=%s\n' "$PRIVATE_CHECKOUT" >> "$GITHUB_ENV"
           git archive --format=tar HEAD | tar -xf - -C "$PRIVATE_CHECKOUT"
+      - name: Install offline dependencies before fixture access
+        shell: bash
+        env:
+          ORCHID_BENCHMARK_FIXTURES: ""
+        run: |
+          WHEELHOUSE="${ORCHID_PRIVATE_WHEELHOUSE:?Provision trusted local dependency wheels}"
+          REQUIREMENTS="${ORCHID_PRIVATE_REQUIREMENTS:?Provision the reviewed hash-locked requirements file}"
+          python scripts/verify_private_dependencies.py \
+            --wheelhouse "$WHEELHOUSE" --requirements "$REQUIREMENTS"
+          python -m venv "$PRIVATE_CHECKOUT/.venv"
+          PY="$PRIVATE_CHECKOUT/.venv/bin/python"
+          "$PY" -m pip --isolated --disable-pip-version-check install \
+            --no-index --find-links "$WHEELHOUSE" --require-hashes \
+            --only-binary=:all: -r "$REQUIREMENTS"
+          cd "$PRIVATE_CHECKOUT"
+          "$PY" -m pip --isolated --disable-pip-version-check install \
+            --no-index --no-deps --no-build-isolation -e ".[dev,openai,anthropic]"
+          "$PY" -m pip --isolated --disable-pip-version-check check
       - name: Restore and verify private snapshot
         shell: bash
         run: |
@@ -46,13 +90,14 @@ jobs:
             --fixtures "${ORCHID_BENCHMARK_FIXTURES:?Configure the private snapshot path on the runner}" \
             --checkout "$PRIVATE_CHECKOUT" \
             --expected-sha256 "$FIXTURE_SHA256"
+          printf 'Verified fixture fingerprint: `%s`\n' "$FIXTURE_SHA256" >> "$GITHUB_STEP_SUMMARY"
       - name: Run unchanged frozen contracts and offline suite
         shell: bash
+        env:
+          ORCHID_BENCHMARK_FIXTURES: ""
         run: |
-          python -m venv "$PRIVATE_CHECKOUT/.venv"
           PY="$PRIVATE_CHECKOUT/.venv/bin/python"
           cd "$PRIVATE_CHECKOUT"
-          "$PY" -m pip install -e ".[dev,openai,anthropic]"
           # Keep all test output private, including assertion diagnostics.
           set +e
           "$PY" -m pytest -q --cov --cov-report=term > private-tests.log 2>&1

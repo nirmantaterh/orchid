@@ -159,6 +159,10 @@ class AgentState(StateModel):
     previous_critique: Critique | None = None
     specialist_results: list[ExecutionResult] = Field(default_factory=list)
     errors: list[str] = Field(default_factory=list)
+    # Latest finalizer answer; kept across iterations so a later interrupted cycle
+    # cannot erase the last composed response.
+    final_response: str = ""
+    output_violations: list[str] = Field(default_factory=list)
 
     # Current cycle — cleared at the start of each new iteration (except plan on continue)
     current_plan: Plan | None = None
@@ -183,6 +187,8 @@ class AgentState(StateModel):
 
     @property
     def final_output(self) -> str:
+        if self.final_response.strip():
+            return self.final_response
         result = self.execution_result
         if result is None:
             return ""

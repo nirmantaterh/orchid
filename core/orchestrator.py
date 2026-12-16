@@ -7,6 +7,7 @@ from agents.critic import CriticAgent
 from agents.debate import DebatePanel
 from agents.executor import ExecutorAgent
 from agents.factory import AgentFactory
+from agents.finalizer import FinalizerAgent
 from agents.memory_manager import MemoryManagerAgent
 from agents.planner import PlannerAgent
 from agents.reflection import ReflectionAgent
@@ -128,6 +129,7 @@ class Orchestrator:
         self._interpreter = GoalInterpreter(provider)
         self._planner = PlannerAgent(provider)
         self._executor = ExecutorAgent(provider)
+        self._finalizer = FinalizerAgent(provider)
         self._critic = CriticAgent(provider)
         self._reflection = ReflectionAgent(provider)
         self._memory_manager = MemoryManagerAgent(provider)
@@ -160,7 +162,7 @@ class Orchestrator:
                 grade_eligible=self._learning_grade_eligible,
             )
         # A fresh wrapper and fresh agents prevent accounting/state leaking between runs.
-        self._interpreter = GoalInterpreter(managed)
+        self._interpreter = GoalInterpreter(managed, max_repairs=1)
         self._planner = PlannerAgent(
             managed,
             knowledge_store=self._knowledge_store,
@@ -170,6 +172,7 @@ class Orchestrator:
             learning_trial_percent=self._learning_trial_percent,
         )
         self._executor = ExecutorAgent(managed)
+        self._finalizer = FinalizerAgent(managed)
         self._critic = CriticAgent(managed)
         self._reflection = ReflectionAgent(managed)
         self._memory_manager = MemoryManagerAgent(managed)
@@ -182,6 +185,9 @@ class Orchestrator:
             learning_trial_percent=self._learning_trial_percent,
         )
         self._factory = AgentFactory(managed)
+        for agent in (self._planner, self._executor, self._critic, self._reflection,
+                      self._memory_manager, self._controller):
+            agent.parse_repairs = 1
         self._active_provider = managed
         state = AgentState.initial(
             user_input, GoalInterpretation(goal=user_input), self._max_iterations
@@ -194,9 +200,8 @@ class Orchestrator:
             state = state.model_copy(update={"goal": goal})
             tracer.set_goal(goal.goal)
             goal_interpreted = True
-        except Exception as exc:
-            outcome = "budget_exhausted" if isinstance(exc, BudgetExceeded) else "failed"
-            state = self._stop(state, outcome, f"Goal interpretation: {type(exc).__name__}")
+        except BudgetExceeded as exc:
+            state = self._stop(state, "budget_exhausted", f"Goal interpretation: {type(exc).__name__}")
             tracer.close_iteration(0, ["goal_interpreter"], "terminate")
             tracer.finish(state.outcome, [r.to_dict() for r in managed.records])
             try:
@@ -206,6 +211,12 @@ class Orchestrator:
             except Exception as persist_error:
                 state = self._knowledge_store_failure(state, persist_error)
             return state, tracer
+        except Exception as exc:
+            # The raw request still defines the task, so continue with it as the goal
+            # instead of discarding the run over one malformed interpretation.
+            state = state.model_copy(update={
+                "errors": [*state.errors, f"STAGE_ERROR: goal_interpreter {type(exc).__name__}"]
+            })
 
         while state.iteration < self._max_iterations:
             previous_memory = state.memory
@@ -239,6 +250,7 @@ class Orchestrator:
                         state.execution_succeeded and state.critique is not None
                         and state.critique.score >= 6
                         and len(state.errors) == previous_errors
+                        and not state.output_violations
                     )
                     state = self._stop(
                         state, "succeeded" if succeeded else "failed",
@@ -440,12 +452,20 @@ class Orchestrator:
         state = self._executor.run(state, tracer)
         self._checkpoint = state
 
+        if FinalizerAgent.applies(state):
+            state = self._finalizer.run(state, tracer)
+            self._checkpoint = state
+
         # Debate: run two independent critics when confidence variance is high
         if self._enable_debate and self._should_debate(state):
             state, debate_invoked = self._run_debate(state, tracer)
             self._checkpoint = state
 
-        for agent in (self._critic, self._reflection, self._memory_manager, self._controller):
+        state = self._critic.run(state, tracer)
+        state = self._enforce_output_rules(state)
+        self._checkpoint = state
+
+        for agent in (self._reflection, self._memory_manager, self._controller):
             state = agent.run(state, tracer)
             self._checkpoint = state
 
@@ -454,6 +474,17 @@ class Orchestrator:
             critique_score=state.critique.score if state.critique else None,
             confidence_variance=round(state.confidence_variance(), 4))
         return state, debate_invoked
+
+    @staticmethod
+    def _enforce_output_rules(state: AgentState) -> AgentState:
+        """A response that breaks a checkable output rule cannot score as done."""
+        critique = state.critique
+        if critique is None or not state.output_violations or critique.score <= 4:
+            return state
+        weaknesses = [*critique.weaknesses, *state.output_violations][:5]
+        return state.model_copy(update={"critique": critique.model_copy(update={
+            "score": 4, "weaknesses": weaknesses,
+        })})
 
     # ── Debate ────────────────────────────────────────────────────────────────
 

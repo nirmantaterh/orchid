@@ -133,3 +133,24 @@ def test_anthropic_uses_text_blocks_not_thinking_or_tool_blocks(monkeypatch):
         Anthropic=lambda **_: SimpleNamespace(messages=SimpleNamespace(create=create))
     ))
     assert AnthropicProvider("test-only").generate("s", "u") == "answer\ncontinued"
+
+
+@pytest.mark.parametrize("system,structured", [
+    ("Return ONLY valid JSON. No markdown.", True),
+    ("Output ONLY valid JSON matching this schema:", True),
+    ("You are a helpful assistant.", False),
+    ("Explain JSON encoding.", False),
+])
+@pytest.mark.parametrize("ollama", [False, True])
+def test_json_mode_requires_ollama_and_system_output_contract(monkeypatch, system, structured, ollama):
+    create = Mock(return_value=response("openai", '{"goal":"Find sodium"}'))
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    monkeypatch.setitem(sys.modules, "openai", SimpleNamespace(OpenAI=lambda **_: client))
+    provider = OpenAIProvider("test-only", ollama_options={} if ollama else None)
+    provider.generate(system, "Return ANSWER: Na. Return ONLY valid JSON.")
+    kwargs = create.call_args.kwargs
+    if ollama and structured:
+        assert kwargs["response_format"] == {"type": "json_object"}
+    else:
+        assert "response_format" not in kwargs
+    assert kwargs["messages"][1]["content"] == "Return ANSWER: Na. Return ONLY valid JSON."

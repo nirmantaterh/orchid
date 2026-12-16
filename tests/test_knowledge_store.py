@@ -953,7 +953,8 @@ def test_failed_goal_interpretation_does_not_persist_raw_goal_words(tmp_path):
         knowledge_store=store,
         learning_split="development",
     ).run(private_goal)
-    assert state.outcome == "failed"
+    assert state.outcome != "succeeded"
+    assert "STAGE_ERROR: goal_interpreter ValueError" in state.errors
 
     con = sqlite3.connect(store.path)
     try:
