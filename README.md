@@ -50,6 +50,11 @@ failed checks alone. The other memories reached 11% to 17% on the same tasks, mo
   <img src="docs/assets/orchid-results.svg" width="100%" alt="Pass rate: no memory 4.2 percent, Mem0 11.1, newest lesson 14.6, ACE 17.0, ungated lessons 17.4, Orchid 59.4, Orchid with a stronger lesson writer 63.5 (post hoc), told the rule 74.0.">
 </p>
 
+<p align="center">
+  <a href="docs/assets/orchid-explainer.mp4"><img src="docs/assets/orchid-explainer-poster.png" width="70%" alt="Watch the 97-second Orchid explainer video"></a>
+  <br><sub>Watch the 97-second explainer (4 MB, with sound)</sub>
+</p>
+
 **Read this before you trust the chart.** These are our own small tasks, one 8B model and one seed. Orchid's lead
 over the other memories is outside the noise, but it is not a public benchmark number. SQL is the weak spot,
 and the stronger-writer bar is a post-hoc run whose gain over Orchid is not proven. It needs an automatic
