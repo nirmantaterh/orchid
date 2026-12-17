@@ -34,7 +34,7 @@ jobs:
             echo "Candidate must be a full lowercase commit SHA." >&2
             exit 1
           fi
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name || github.repository }}
           ref: ${{ env.CANDIDATE_SHA }}
@@ -90,7 +90,7 @@ jobs:
             echo "Candidate must be a full lowercase commit SHA." >&2
             exit 1
           fi
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name || github.repository }}
           ref: ${{ env.CANDIDATE_SHA }}
