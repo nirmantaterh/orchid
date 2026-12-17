@@ -1,7 +1,6 @@
 import json
 
 from core.state import AgentState, ExecutionResult, parse_model
-from goal_interpreter.providers.base import BaseLLMProvider
 
 from .base import BaseAgent
 
@@ -44,9 +43,6 @@ class ExecutorAgent(BaseAgent):
     name = "executor"
     _output_field = "execution_result"
 
-    def __init__(self, provider: BaseLLMProvider) -> None:
-        super().__init__(provider)
-
     def _build_system_prompt(self) -> str:
         return _SYSTEM
 
@@ -80,6 +76,9 @@ class ExecutorAgent(BaseAgent):
             "",
             "=== LESSONS AND STRATEGY UPDATES ===",
             json.dumps(state.memory.lessons[-20:]),
+            "",
+            "=== CROSS-RUN KNOWLEDGE ===",
+            self._knowledge_prompt_context(state),
             "",
             "=== RECENT EXECUTION HISTORY (avoid repeating these failures) ===",
             json.dumps(history_summary, indent=2),

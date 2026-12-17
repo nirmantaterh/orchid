@@ -1,7 +1,6 @@
 import json
 
 from core.state import AgentState, Critique, parse_model
-from goal_interpreter.providers.base import BaseLLMProvider
 
 from .base import BaseAgent
 
@@ -44,9 +43,6 @@ class CriticAgent(BaseAgent):
     name = "critic"
     _output_field = "critique"
 
-    def __init__(self, provider: BaseLLMProvider) -> None:
-        super().__init__(provider)
-
     def _build_system_prompt(self) -> str:
         return _SYSTEM
 
@@ -85,6 +81,9 @@ class CriticAgent(BaseAgent):
             "",
             "=== FINAL USER-VISIBLE RESPONSE ===",
             final or "None",
+            "",
+            "=== CROSS-RUN KNOWLEDGE ===",
+            self._knowledge_prompt_context(state),
             "",
             "=== OUTPUT RULE VIOLATIONS (deterministic check) ===",
             *(state.output_violations or ["None"]),

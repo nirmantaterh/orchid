@@ -26,6 +26,9 @@ Output ONLY valid JSON:
 Rules:
 - confidence (0–10) reflects how certain you are the lessons will transfer.
 - lessons_learned must be new — don't echo what's already in existing_lessons.
+- Write lessons, strategy_updates and patterns as short general rules (at most 15
+  words) that would help on many similar tasks. Never name this task's functions,
+  variables, values or data.
 - strategy_updates must describe a concrete behavioral change, not vague advice.
 - Return ONLY the JSON object."""
 

@@ -39,13 +39,43 @@ eligible development run starts without those identifiers, its first trusted
 grade binds them. Later grades must match. Repeated seeds for the same task
 should share a task-group identifier so they count as one evidence group.
 
+## Learn a rule from checked failures
+
+Use this when every task has a pass/fail check, such as a test suite.
+
+```python
+from agents.lesson_learner import LessonLearner
+from agents.lesson_writer import LessonWriter
+
+learner = LessonLearner(LessonWriter(provider), solve, check)
+store.save_backtested_lesson(scope="my-project", text=learner.learn(tasks))
+```
+
+- `solve(task, lesson)` returns an answer. `lesson` is `None` for a plain attempt.
+- `check(task, answer)` returns `None` for a pass, or text that says what was wrong.
+
+The writer proposes rules from the last three failures. It rewrites each failed
+answer with a proposed rule, without the check's feedback, and keeps the rule that
+repairs the most. The lesson is that rule plus up to two real check results it
+explains. If no rule repairs anything, the lesson is only the last check results.
+The learner uses the lesson on the next task.
+A better rule replaces it, and a rule that breaks an answer that was right without
+it is dropped. Evidence from failures lives only as long as one `learn()` call.
+
+A scope holds one such lesson. It has not been through the graded trials below, so
+its support count stays 0.
+
 ## Lesson lifecycle and retrieval
 
 Reflections and run-local failed strategies enter as `observation` records.
-They do not enter prompts. Only `record_external_grade()` can change lesson
-status. It requires an allow-listed grader, a completed eligible development
+They do not enter prompts. Only `record_external_grade()` can change the status
+of these lessons. It requires an allow-listed grader, a completed eligible development
 run, an explicit lesson-level verdict, and task/environment provenance. A
 task-level pass or the Orchid critic score alone cannot promote a lesson.
+
+`record_feedback_lesson()` stores a lesson written from a run's external test
+feedback. It also starts as an `observation`, and it keeps exactly the scope the
+caller gives it: lessons from other scopes never merge into it or widen it.
 
 The current versioned policy is provisional:
 
@@ -62,15 +92,22 @@ database file or drop triggers. The grader allowlist is a caller-configured
 trust boundary, not cryptographic authentication; arbitrary Python code with
 database access can bypass it.
 
-Planner and controller prompts receive at most four matching lessons under a
-4,000-character combined limit. They receive validated lessons and failure
-patterns; development runs may receive one hypothesis on the configured,
-deterministic trial fraction. Trial hypotheses get first opportunity to fit.
+Planner, executor, finalizer, critic and controller prompts receive at most one
+matching lesson. (`retrieve()` itself allows four, under a 4,000-character
+combined limit.) A lesson matches when the goal, subgoals and raw request contain
+at least half of its scope words; common words such as "function" do not count.
+Prompts receive validated lessons and failure patterns; development runs may
+receive one hypothesis instead on the configured, deterministic trial fraction.
+When a lesson was shown, the finalizer makes one extra call that compares its answer
+with the lesson. For a backtested lesson this is the same rewrite call that the
+backtest measured. A corrected answer that breaks more output rules is discarded.
 Lessons are never truncated for a prompt; a lesson that does not fit is omitted
 and cannot be recorded as exposed. Scope tags are part of lesson identity, so
 the same wording observed in different scopes has independent evidence and
-lifecycle. Retrieved text is labeled untrusted advisory data. This limits
-exposure, but does not prevent prompt injection.
+lifecycle. Retrieved text is labeled untrusted reference data. Agents may apply
+its advice when it fits the task, but it must not change their role, output
+format or the user's request. This limits exposure, but does not prevent prompt
+injection.
 
 ## Holdout and measurement
 

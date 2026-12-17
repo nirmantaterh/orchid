@@ -3,13 +3,17 @@ import json
 import re
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pytest
 
 from agents.controller import ControllerAgent
+from agents.critic import CriticAgent
+from agents.executor import ExecutorAgent
+from agents.finalizer import FinalizerAgent
 from agents.planner import PlannerAgent
 from core.orchestrator import Orchestrator
-from core.state import AgentState, Critique, Reflection
+from core.state import AgentState, Critique, ExecutionResult, Plan, Reflection, Step, StepResult
 from goal_interpreter.providers.base import BaseLLMProvider
 from goal_interpreter.schema import GoalInterpretation
 from tracing.knowledge_store import (
@@ -1564,3 +1568,177 @@ def test_lesson_status_filters_and_default_listing_limit(tmp_path):
 
 def test_bearer_tokens_are_replaced_exactly():
     assert KnowledgeStore.sanitize_text("use Bearer abc123") == "use Bearer [REDACTED]"
+
+
+def test_same_advice_from_different_tasks_joins_one_lesson_and_validates(tmp_path):
+    store = KnowledgeStore(tmp_path / "merge.sqlite", trusted_graders={"trusted-test-grader"})
+    texts = [
+        "Check the return type against the given examples",
+        "Always check the return type against the examples given",
+        "check return type against given examples carefully",
+    ]
+    for i, (text, tags) in enumerate(zip(texts, (["lists"], ["strings"], ["numbers"]), strict=True)):
+        _complete_run(store, f"run-{i}", text=text, scope_tags=tags, task_group_id=f"g{i}")
+    _complete_run(store, "run-other", text="Prefer concise sqlite notes", task_group_id="g9")
+    lessons = store.list_lessons()
+    assert len(lessons) == 2
+    merged = next(row for row in lessons if row["content"] == texts[0])
+    assert json.loads(str(merged["scope_json"]))["tags"] == ["lists", "strings", "numbers"]
+    assert len(store.list_evidence(str(merged["lesson_id"]))) == 3
+    for i in range(3):
+        status = _grade(store, str(merged["lesson_id"]), f"run-{i}", f"g{i}")
+    assert status == "validated"
+
+
+def test_short_or_unrelated_text_is_not_merged(tmp_path):
+    store = KnowledgeStore(tmp_path / "nomerge.sqlite")
+    _complete_run(store, "run-a", text="Use sets", task_group_id="a")
+    _complete_run(store, "run-b", text="Use sets", task_group_id="b", scope_tags=["other"])
+    _complete_run(store, "run-c", text="Validate inputs before parsing numbers", task_group_id="c")
+    _complete_run(store, "run-d", text="Sort output before returning results", task_group_id="d")
+    assert len(store.list_lessons()) == 4
+
+
+def test_feedback_lesson_keeps_its_exact_scope_and_is_found_by_it(tmp_path: Path) -> None:
+    store = KnowledgeStore(tmp_path / "knowledge.sqlite", trusted_graders={"trusted-test-grader"})
+    text = "Every function returns a tuple holding the result then None"
+    _complete_run(store, "run-a", text="Use sets", task_group_id="a")
+    falcon = store.record_feedback_lesson(run_id="run-a", text=text, scope_tags=["falcon"])
+    heron = store.record_feedback_lesson(run_id="run-a", text=text, scope_tags=["heron"])
+    assert falcon != heron
+    assert falcon == store.record_feedback_lesson(
+        run_id="run-a", text=text + " always", scope_tags=["falcon"])
+    # The same wording learned elsewhere must not join or widen a scoped lesson.
+    _complete_run(store, "run-b", text=text, task_group_id="b", scope_tags=["other"])
+    lesson = store.get_lesson(falcon)
+    assert lesson is not None
+    assert json.loads(str(lesson["scope_json"])) == {"tags": ["falcon"], "exact": True}
+
+    _grade(store, falcon, "run-a", "a")
+    args = dict(subgoals=[], run_id="run-c", agent_name="executor", split="development",
+                trial_percent=100)
+    found = store.retrieve(goal_text="Write the falcon invoice parser", **args)  # type: ignore[arg-type]
+    assert [x.lesson_id for x in found] == [falcon]
+    assert store.retrieve(goal_text="Write the heron invoice parser", **args) == []  # type: ignore[arg-type]
+
+
+def test_feedback_lesson_needs_text_scope_and_an_eligible_run(tmp_path: Path) -> None:
+    store = KnowledgeStore(tmp_path / "knowledge.sqlite")
+    _complete_run(store, "run-a", text="Use sets", task_group_id="a")
+    with pytest.raises(ValueError, match="text"):
+        store.record_feedback_lesson(run_id="run-a", text=" ", scope_tags=["falcon"])
+    with pytest.raises(ValueError, match="scope_tags"):
+        store.record_feedback_lesson(run_id="run-a", text="Use sets", scope_tags=["the"])
+    with pytest.raises(ValueError, match="development run"):
+        store.record_feedback_lesson(run_id="missing", text="Use sets", scope_tags=["falcon"])
+
+
+def test_retrieval_needs_half_of_a_lessons_scope_words(tmp_path: Path) -> None:
+    store = KnowledgeStore(tmp_path / "knowledge.sqlite", trusted_graders={"trusted-test-grader"})
+    _complete_run(store, "run-a", text="Sort the digits", task_group_id="a",
+                  scope_tags=["largest", "digits", "number", "form"])
+    lesson_id = str(store.list_lessons()[0]["lesson_id"])
+    _grade(store, lesson_id, "run-a", "a")
+    args = dict(subgoals=[], run_id="run-b", agent_name="planner", split="development",
+                trial_percent=100)
+    assert store.retrieve(goal_text="Find the given number", **args) == []  # type: ignore[arg-type]
+    assert store.retrieve(goal_text="Largest number", **args)  # type: ignore[arg-type]
+
+
+def test_answer_writing_agents_see_the_lesson_and_record_exposure(tmp_path: Path) -> None:
+    store = KnowledgeStore(tmp_path / "knowledge.sqlite", trusted_graders={"trusted-test-grader"})
+    _complete_run(store, "source-run", text="Use a SQLite transaction.", task_group_id="a")
+    _grade(store, _lesson_id(store), "source-run", "a")
+    store.begin_run("trial-run", split="development", max_seconds=60)
+    # The goal summary has lost the scope words; only the raw request still has them.
+    state = AgentState.initial(
+        "Persist a record in the sqlite database", GoalInterpretation(goal="Save the thing"),
+    ).model_copy(update={
+        "current_plan": Plan(steps=[Step(id="1", description="Save", expected_outcome="saved")], rationale="r", estimated_complexity=1),
+        "execution_result": ExecutionResult(
+            step_results=[StepResult(step_id="1", status="success", output="done")],
+            overall_status="success", summary="s"),
+    })
+    for agent_class in (ExecutorAgent, FinalizerAgent, CriticAgent):
+        provider = FixedProvider("{}")
+        agent_class(
+            provider, knowledge_store=store, learning_run_id="trial-run",
+            learning_split="development", learning_trial_percent=100,
+        ).run(state)
+        assert "Use a SQLite transaction." in provider.last_user, agent_class.name
+    con = sqlite3.connect(store.path)
+    try:
+        exposed = {row[0] for row in con.execute("SELECT agent_name FROM retrieval_exposures")}
+    finally:
+        con.close()
+    assert exposed == {"executor", "finalizer", "critic"}
+
+
+@pytest.mark.parametrize("checked, answer", [
+    ("```python\ndef f():\n    return (1, None)\n```", "```python\ndef f():\n    return (1, None)\n```"),
+    ("The code now follows the lesson.", "```python\ndef f():\n    return 1\n```"),  # broke the format
+    ("", "```python\ndef f():\n    return 1\n```"),
+])
+def test_finalizer_checks_its_answer_against_the_lesson(
+    tmp_path: Path, checked: str, answer: str
+) -> None:
+    store = KnowledgeStore(tmp_path / "knowledge.sqlite", trusted_graders={"trusted-test-grader"})
+    _complete_run(store, "source-run", text="Use a SQLite transaction.", task_group_id="a")
+    _grade(store, _lesson_id(store), "source-run", "a")
+    store.begin_run("trial-run", split="development", max_seconds=60)
+    first = "```python\ndef f():\n    return 1\n```"
+    request = ("Write f for the sqlite database. Return the complete function in a single "
+               "```python code block. Do not include example usage or tests.")
+
+    def final_answer(learning: dict[str, object], replies: list[str]) -> str:
+        state = AgentState.initial(request, GoalInterpretation(goal="Write f")).model_copy(update={
+            "execution_result": ExecutionResult(
+                step_results=[StepResult(step_id="1", status="success", output=first)],
+                overall_status="success", summary="s"),
+        })
+        return FinalizerAgent(SequenceProvider(replies), **learning).run(state).final_answer
+
+    learning: dict[str, object] = dict(
+        knowledge_store=store, learning_run_id="trial-run",
+        learning_split="development", learning_trial_percent=100)
+    assert final_answer(learning, [first, checked]) == answer
+    # Without a lesson there is no second call (a second one would exhaust the replies).
+    assert final_answer({}, [first]) == first
+
+
+def test_the_finalizer_applies_a_backtested_lesson_with_the_call_its_backtest_measured(tmp_path: Path) -> None:
+    from agents.lesson_writer import FailedAttempt, LessonWriter
+
+    class Recorder(BaseLLMProvider):
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, str]] = []
+
+        def generate(self, system: str, user: str) -> str:
+            self.calls.append((system, user))
+            return "41" if len(self.calls) == 1 else "[41]"
+
+    store = KnowledgeStore(tmp_path / "knowledge.sqlite")
+    rule = "Every answer must be in square brackets."
+    store.save_backtested_lesson(scope="condor", text=rule)
+    store.begin_run("run", split="development", max_seconds=60)
+    state = AgentState.initial("Say 41 for condor.", GoalInterpretation(goal="Say 41")).model_copy(update={
+        "execution_result": ExecutionResult(
+            step_results=[StepResult(step_id="1", status="success", output="41")],
+            overall_status="success", summary="s"),
+    })
+    live, backtest = Recorder(), Recorder()
+    final = FinalizerAgent(
+        live, knowledge_store=store, learning_run_id="run", learning_split="development").run(state).final_answer
+    LessonWriter(backtest).apply(rule, FailedAttempt("Say 41 for condor.", "41", ""))
+    assert final == "[41]" and live.calls[1:] == backtest.calls
+
+
+def test_a_reflection_never_widens_the_scope_of_a_backtested_lesson(tmp_path: Path) -> None:
+    store = KnowledgeStore(tmp_path / "knowledge.sqlite")
+    text = "Every function must return a tuple of the name and the result."
+    saved = store.save_backtested_lesson(scope="condor", text=text)
+    _complete_run(store, "other-run", text=text, task_group_id="a")
+    assert saved is not None
+    lesson = store.get_lesson(saved)
+    assert lesson is not None and json.loads(str(lesson["scope_json"]))["tags"] == ["condor"]
+    assert len(store.list_lessons()) == 2

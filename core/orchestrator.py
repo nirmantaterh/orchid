@@ -1,6 +1,6 @@
 import math
 import threading
-from typing import Callable
+from typing import Any, Callable
 
 from agents.controller import ControllerAgent
 from agents.critic import CriticAgent
@@ -163,27 +163,20 @@ class Orchestrator:
             )
         # A fresh wrapper and fresh agents prevent accounting/state leaking between runs.
         self._interpreter = GoalInterpreter(managed, max_repairs=1)
-        self._planner = PlannerAgent(
-            managed,
-            knowledge_store=self._knowledge_store,
-            learning_run_id=tracer.run_id,
-            learning_split=self._learning_split,
-            learning_trial_key=self._learning_trial_key,
-            learning_trial_percent=self._learning_trial_percent,
-        )
-        self._executor = ExecutorAgent(managed)
-        self._finalizer = FinalizerAgent(managed)
-        self._critic = CriticAgent(managed)
+        learning: dict[str, Any] = {
+            "knowledge_store": self._knowledge_store,
+            "learning_run_id": tracer.run_id,
+            "learning_split": self._learning_split,
+            "learning_trial_key": self._learning_trial_key,
+            "learning_trial_percent": self._learning_trial_percent,
+        }
+        self._planner = PlannerAgent(managed, **learning)
+        self._executor = ExecutorAgent(managed, **learning)
+        self._finalizer = FinalizerAgent(managed, **learning)
+        self._critic = CriticAgent(managed, **learning)
         self._reflection = ReflectionAgent(managed)
         self._memory_manager = MemoryManagerAgent(managed)
-        self._controller = ControllerAgent(
-            managed,
-            knowledge_store=self._knowledge_store,
-            learning_run_id=tracer.run_id,
-            learning_split=self._learning_split,
-            learning_trial_key=self._learning_trial_key,
-            learning_trial_percent=self._learning_trial_percent,
-        )
+        self._controller = ControllerAgent(managed, **learning)
         self._factory = AgentFactory(managed)
         for agent in (self._planner, self._executor, self._critic, self._reflection,
                       self._memory_manager, self._controller):

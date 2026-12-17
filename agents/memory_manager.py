@@ -36,6 +36,8 @@ Rules:
 - failed_strategies: only add if critique score was ≤ 5 and the approach was specific.
 - successful_patterns: only add if critique score ≥ 7 and the pattern was the reason.
 - entries.frequency should increment if the pattern was seen before.
+- Phrase failed_strategies and successful_patterns as short general rules (at most
+  15 words) that apply to similar tasks; never name this task's functions or data.
 - Return ONLY the JSON object."""
 
 

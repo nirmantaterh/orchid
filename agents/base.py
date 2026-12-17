@@ -110,12 +110,14 @@ class BaseAgent(ABC):
         try:
             self._retrieved_lessons = self._knowledge_store.retrieve(
                 goal_text=state.goal.goal,
-                subgoals=state.goal.subgoals,
+                # The model's goal summary can drop the words a lesson is scoped to.
+                subgoals=[*state.goal.subgoals, state.raw_input],
                 run_id=self._learning_run_id,
                 agent_name=self.name,
                 split=self._learning_split,
                 trial_key=self._learning_trial_key,
                 trial_percent=self._learning_trial_percent,
+                limit=1,
             )
         except sqlite3.Error as exc:
             self._retrieved_lessons = []
