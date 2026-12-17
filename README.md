@@ -11,6 +11,7 @@
 </p>
 
 <p align="center">
+  <a href="#lessons-that-must-prove-themselves">Lessons</a> ·
   <a href="#install">Install</a> ·
   <a href="#usage">Usage</a> ·
   <a href="#architecture">Architecture</a> ·
@@ -26,6 +27,34 @@ Orchid supports OpenAI-compatible endpoints, including local Ollama, and Anthrop
 The executor produces text. It does not execute programs, browse, or verify
 real-world actions. A runtime `succeeded` outcome is self-assessed, not proof
 that an answer is correct.
+
+## Lessons that must prove themselves
+
+Most agent memories store whatever a model wrote down. Orchid stores a lesson only after it works.
+When a check fails, the loop below runs. Only a repair that a real pass/fail check confirms is kept.
+
+```mermaid
+flowchart LR
+    F["Check fails<br/>(expected vs got)"] --> P["Writer proposes<br/>candidate lessons"]
+    P --> B["Backtest: redo the failed<br/>answers using only the lesson"]
+    B --> K{"Real check<br/>passes more?"}
+    K -- yes --> S[("Knowledge store<br/>kept lesson")]
+    K -- no --> D["Dropped"]
+    S --> N["Next task starts<br/>with the lesson"]
+```
+
+Tested on projects that each hide one house rule (SQL, JSON, documents), Orchid learned about 6 in 10 test answers from
+failed checks alone. The other memories reached 11% to 17% on the same tasks, model and feedback:
+
+<p align="center">
+  <img src="docs/assets/orchid-results.svg" width="100%" alt="Pass rate: no memory 4.2 percent, Mem0 11.1, newest lesson 14.6, ACE 17.0, ungated lessons 17.4, Orchid 59.4, Orchid with a stronger lesson writer 63.5 (post hoc), told the rule 74.0.">
+</p>
+
+**Read this before you trust the chart.** These are our own small tasks, one 8B model and one seed. Orchid's lead
+over the other memories is outside the noise, but it is not a public benchmark number. SQL is the weak spot,
+and the stronger-writer bar is a post-hoc run whose gain over Orchid is not proven. It needs an automatic
+pass/fail check to learn. Details, limits and the tests behind it:
+[experiments/task_kinds](experiments/task_kinds/README.md).
 
 ## Install
 
@@ -158,6 +187,9 @@ python -m orchid_bench.run --fake --runs 1 --limit 5 --out results/plumbing.json
 
 Fake-provider rows are explicitly marked as not performance evidence.
 `run_benchmark.py` remains a legacy self-assessment demo, not an accuracy grader.
+
+An experiment on learning hidden project rules from failed checks (SQL, JSON, documents), with its limits,
+is in [experiments/task_kinds](experiments/task_kinds/README.md). It is not the independent benchmark above.
 
 The independent test provenance is in
 [docs/INDEPENDENT_TEST_PROTOCOL.md](docs/INDEPENDENT_TEST_PROTOCOL.md).
