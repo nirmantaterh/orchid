@@ -107,6 +107,6 @@ jobs:
           fi
           printf 'tested_sha=%s\n' "$TESTED_SHA" >> "$GITHUB_OUTPUT"
           printf 'Tested commit: `%s`\n' "$TESTED_SHA" >> "$GITHUB_STEP_SUMMARY"
-      - uses: gitleaks/gitleaks-action@v2
+      - uses: gitleaks/gitleaks-action@v3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
