@@ -1,6 +1,7 @@
 import json
+
 from core.state import AgentState, ExecutionResult, parse_model
-from goal_interpreter.providers.base import BaseLLMProvider
+
 from .base import BaseAgent
 
 _SYSTEM = """You are an Executor in an adaptive multi-agent system.
@@ -42,14 +43,12 @@ class ExecutorAgent(BaseAgent):
     name = "executor"
     _output_field = "execution_result"
 
-    def __init__(self, provider: BaseLLMProvider) -> None:
-        super().__init__(provider)
-
     def _build_system_prompt(self) -> str:
         return _SYSTEM
 
     def _build_user_prompt(self, state: AgentState) -> str:
-        assert state.current_plan is not None, "Executor requires a plan"
+        if state.current_plan is None:
+            raise ValueError("Executor requires a plan")
 
         # Include recent history so the executor knows what was tried before
         recent = state.history[-2:] if state.history else []
@@ -71,6 +70,15 @@ class ExecutorAgent(BaseAgent):
             "",
             "=== PLAN TO EXECUTE ===",
             state.current_plan.model_dump_json(indent=2),
+            "",
+            "=== SPECIALIST FINDINGS (use these, do not discard) ===",
+            "\n".join(r.model_dump_json() for r in state.specialist_results[-3:]) or "None",
+            "",
+            "=== LESSONS AND STRATEGY UPDATES ===",
+            json.dumps(state.memory.lessons[-20:]),
+            "",
+            "=== CROSS-RUN KNOWLEDGE ===",
+            self._knowledge_prompt_context(state),
             "",
             "=== RECENT EXECUTION HISTORY (avoid repeating these failures) ===",
             json.dumps(history_summary, indent=2),

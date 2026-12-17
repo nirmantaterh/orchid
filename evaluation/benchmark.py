@@ -1,11 +1,14 @@
 import json
 import time
 from pathlib import Path
+
 from pydantic import BaseModel
-from core.state import AgentState
+
 from core.orchestrator import Orchestrator
+from core.state import AgentState
 from goal_interpreter.providers.base import BaseLLMProvider
-from .metrics import RunMetrics, compute_metrics, aggregate_metrics
+
+from .metrics import RunMetrics, aggregate_metrics, compute_metrics
 
 
 class BenchmarkCase(BaseModel):
@@ -29,8 +32,8 @@ class Benchmark:
     """
     Runs an Orchestrator against a suite of test cases and collects metrics.
 
-    `enable_debate` defaults to False so benchmark runs are deterministic
-    (debate adds non-deterministic extra LLM calls).
+    Legacy self-assessment diagnostics only. Disabling debate reduces calls;
+    it does not make model output deterministic. Use orchid_bench for external grades.
 
     Usage:
         bench = Benchmark(provider)
@@ -60,7 +63,7 @@ class Benchmark:
         state: AgentState | None = None
 
         try:
-            state, _ = orch.run(case.input)
+            state, tracer = orch.run(case.input)
         except Exception as exc:
             error = str(exc)
 
@@ -81,11 +84,10 @@ class Benchmark:
                 error=error,
             )
 
-        metrics = compute_metrics(state, total_latency_ms=latency_ms)
-        exec_output = (
-            state.execution_result.summary
-            if state.execution_result else ""
+        metrics = compute_metrics(
+            state, total_tokens=tracer.build().total_tokens, total_latency_ms=latency_ms
         )
+        exec_output = state.final_output
         return BenchmarkResult(
             case=case,
             metrics=metrics,

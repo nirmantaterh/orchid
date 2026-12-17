@@ -1,11 +1,12 @@
 import json
+
 import pytest
-from goal_interpreter.schema import GoalInterpretation
-from goal_interpreter.providers.base import BaseLLMProvider
-from core.state import AgentState, Plan, Step, ExecutionResult, StepResult, Critique
+
 from agents.critic import CriticAgent
 from agents.debate import DebatePanel
-
+from core.state import AgentState, ExecutionResult, Plan, Step, StepResult
+from goal_interpreter.providers.base import BaseLLMProvider
+from goal_interpreter.schema import GoalInterpretation
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -149,3 +150,35 @@ def test_failing_panelist_handled_gracefully():
     assert len(result.panelist_outputs) == 2
     assert result.panelist_outputs[0].confidence == 0.0  # failed agent
     assert result.panelist_outputs[1].confidence == 0.8
+
+
+def test_debate_logs_do_not_expose_topic_or_provider_exception(monkeypatch):
+    from agents import debate as debate_module
+
+    topic = "SYNTHETIC_PRIVATE_TOPIC"
+    provider_error = "SYNTHETIC_PRIVATE_PROVIDER_ERROR"
+    events = []
+
+    class BrokenSynthesisProvider(BaseLLMProvider):
+        def generate(self, system, user):
+            assert topic in user
+            raise RuntimeError(provider_error)
+
+    def capture_log(logger, level, message, **context):
+        events.append({"level": level, "message": message, "context": context})
+
+    monkeypatch.setattr(debate_module, "log", capture_log)
+    panel = DebatePanel(
+        agents=[
+            CriticAgent(StaticProvider(critique_json(9, 0.95))),
+            CriticAgent(StaticProvider(critique_json(3, 0.1))),
+        ],
+        synth_provider=BrokenSynthesisProvider(),
+    )
+    result = panel.run(make_state(), topic)
+    assert result.topic == topic
+    assert result.synthesis == "Synthesis unavailable; do not treat as consensus."
+    recorded = json.dumps(events)
+    assert topic not in recorded
+    assert provider_error not in recorded
+    assert any(event["context"].get("error") == "RuntimeError" for event in events)

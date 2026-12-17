@@ -1,15 +1,22 @@
 import json
+
 from core.state import AgentState, Memory, parse_model
 from goal_interpreter.providers.base import BaseLLMProvider
+
 from .base import BaseAgent
 
 _SYSTEM = """You are a Memory Manager in an adaptive multi-agent system.
 
 Your job:
-- Integrate new reflections and critique signals into the persistent memory store.
+- Integrate new reflections and critique signals into this run's local memory.
+- This run-local memory is not the cross-run knowledge store.
 - Consolidate and deduplicate — never add something already captured.
-- Promote successful patterns, demote or remove entries that proved wrong.
+- Update run-local entries based on current feedback, but never claim that they
+  are externally verified or use them to validate cross-run lessons.
 - Keep memory lean: prune entries that are redundant or no longer relevant.
+
+Only a host-supplied external grade can change a cross-run lesson's lifecycle.
+Critique, reflection, and memory output are never external grades.
 
 Output ONLY valid JSON — the COMPLETE updated memory state:
 {
@@ -29,6 +36,8 @@ Rules:
 - failed_strategies: only add if critique score was ≤ 5 and the approach was specific.
 - successful_patterns: only add if critique score ≥ 7 and the pattern was the reason.
 - entries.frequency should increment if the pattern was seen before.
+- Phrase failed_strategies and successful_patterns as short general rules (at most
+  15 words) that apply to similar tasks; never name this task's functions or data.
 - Return ONLY the JSON object."""
 
 

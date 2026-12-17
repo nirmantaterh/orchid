@@ -10,14 +10,15 @@ Disagreement is computed as:
 The synthesis prompt asks a third LLM call to reconcile diverging outputs.
 """
 import json
+import math
 import statistics
 from copy import deepcopy
 
-from pydantic import BaseModel
-
-from core.state import AgentState, DebateResult, PanelistOutput
 from core.logger import get_logger, log
+from core.state import AgentState, DebateResult, PanelistOutput
 from goal_interpreter.providers.base import BaseLLMProvider
+from goal_interpreter.providers.runtime import BudgetExceeded
+
 from .base import BaseAgent
 
 _SYNTHESIS_SYSTEM = """You are a meta-synthesis agent.
@@ -54,6 +55,8 @@ class DebatePanel:
     ) -> None:
         if len(agents) < 2:
             raise ValueError("DebatePanel requires at least 2 agents.")
+        if not math.isfinite(threshold) or not 0 <= threshold <= 1:
+            raise ValueError("Debate threshold must be between 0 and 1")
         self._agents = agents
         self._threshold = threshold
         self._synth_provider = synth_provider or agents[0]._provider
@@ -61,21 +64,21 @@ class DebatePanel:
 
     # ── Public API ────────────────────────────────────────────────────────────
 
-    def run(self, state: AgentState, topic: str = "") -> DebateResult:
+    def run(self, state: AgentState, topic: str = "", tracer=None) -> DebateResult:
         log(self._logger, "info", "Debate starting",
             agents=[a.name for a in self._agents],
-            topic=topic or "unknown",
+            topic_present=bool(topic),
             threshold=self._threshold)
 
         panelist_outputs: list[PanelistOutput] = []
-        states_after: list[AgentState] = []
 
         for agent in self._agents:
             # Each agent gets its own independent snapshot — no cross-contamination
             snapshot = deepcopy(state)
             try:
-                result_state = agent.run(snapshot)
-                states_after.append(result_state)
+                result_state = agent.run(snapshot, tracer)
+                if len(result_state.errors) > len(snapshot.errors):
+                    raise ValueError("Panelist returned invalid structured data")
                 # Grab the confidence from the field this agent updated
                 confidence = agent._get_confidence(result_state)
                 # Serialize the updated field for comparison
@@ -87,9 +90,11 @@ class DebatePanel:
                         confidence=confidence,
                     )
                 )
+            except BudgetExceeded:
+                raise
             except Exception as exc:
                 log(self._logger, "warning", f"Panelist {agent.name} failed",
-                    error=str(exc))
+                    error=type(exc).__name__)
                 panelist_outputs.append(
                     PanelistOutput(
                         agent_name=agent.name,
@@ -99,7 +104,10 @@ class DebatePanel:
                 )
 
         disagreement = self._disagreement_score(panelist_outputs)
-        synthesis = "Agents agree."
+        synthesis = (
+            "Agents agree." if all(p.confidence > 0 for p in panelist_outputs)
+            else "Panel incomplete; failed reviews are not agreement."
+        )
         if disagreement > self._threshold:
             log(self._logger, "info", "Disagreement exceeds threshold — synthesising",
                 disagreement=round(disagreement, 3))
@@ -130,11 +138,9 @@ class DebatePanel:
     @staticmethod
     def _extract_output_json(agent: BaseAgent, state: AgentState) -> str:
         """Return JSON of whichever state field the agent last wrote."""
-        for attr in ("current_plan", "execution_result", "critique",
-                     "reflection", "memory", "control_signal"):
-            obj = getattr(state, attr, None)
-            if obj is not None and hasattr(obj, "model_dump_json"):
-                return obj.model_dump_json()
+        obj = getattr(state, agent._output_field, None)
+        if obj is not None and hasattr(obj, "model_dump_json"):
+            return obj.model_dump_json()
         return "{}"
 
     @staticmethod
@@ -146,7 +152,20 @@ class DebatePanel:
         confidences = [o.confidence for o in outputs if o.confidence > 0]
         if len(confidences) < 2:
             return 0.0
-        return min(1.0, statistics.stdev(confidences) * 4)  # scale to 0-1 range
+        difference = min(1.0, statistics.stdev(confidences) * 4)
+        documents = []
+        for output in outputs:
+            try:
+                documents.append(json.loads(output.output_json))
+            except ValueError:
+                continue
+        actions = {d["action"] for d in documents if "action" in d}
+        scores = [d["score"] for d in documents if isinstance(d.get("score"), (int, float))]
+        if len(actions) > 1:
+            return 1.0
+        if len(scores) > 1:
+            difference = max(difference, (max(scores) - min(scores)) / 10)
+        return min(1.0, difference)
 
     def _synthesize(self, outputs: list[PanelistOutput], topic: str) -> str:
         user_msg = "\n\n".join([
@@ -156,6 +175,8 @@ class DebatePanel:
         user_msg = f"Topic: {topic}\n\n{user_msg}\n\nSynthesize these diverging outputs."
         try:
             return self._synth_provider.generate(_SYNTHESIS_SYSTEM, user_msg)
+        except BudgetExceeded:
+            raise
         except Exception as exc:
-            log(self._logger, "warning", "Synthesis call failed", error=str(exc))
-            return f"Synthesis failed: {exc}"
+            log(self._logger, "warning", "Synthesis call failed", error=type(exc).__name__)
+            return "Synthesis unavailable; do not treat as consensus."

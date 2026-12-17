@@ -1,38 +1,56 @@
-import json
-import re
+import math
 import statistics
 from datetime import datetime, timezone
 from typing import Literal
-from pydantic import BaseModel, Field
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from goal_interpreter.json_utils import extract_json as extract_json
+from goal_interpreter.json_utils import parse_model as parse_model
 from goal_interpreter.schema import GoalInterpretation
+
+
+class StateModel(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
 
 
 # ── Sub-models ────────────────────────────────────────────────────────────────
 
-class Step(BaseModel):
-    id: str
-    description: str
+class Step(StateModel):
+    id: str = Field(min_length=1)
+    description: str = Field(min_length=1)
     dependencies: list[str] = []
     expected_outcome: str
 
 
-class Plan(BaseModel):
-    steps: list[Step]
+class Plan(StateModel):
+    steps: list[Step] = Field(min_length=1)
     rationale: str
     estimated_complexity: int = Field(ge=1, le=10)
     avoids: list[str] = []
     agent_confidence: float = Field(default=0.7, ge=0.0, le=1.0)
     reasoning: str = ""
 
+    @model_validator(mode="after")
+    def valid_dependencies(self) -> "Plan":
+        seen: set[str] = set()
+        for step in self.steps:
+            if step.id in seen:
+                raise ValueError("Plan step IDs must be unique")
+            if not set(step.dependencies).issubset(seen):
+                raise ValueError("Dependencies must reference earlier plan steps")
+            seen.add(step.id)
+        return self
 
-class StepResult(BaseModel):
+
+class StepResult(StateModel):
     step_id: str
     status: Literal["success", "failure", "partial"]
     output: str
     issues: list[str] = []
 
 
-class ExecutionResult(BaseModel):
+class ExecutionResult(StateModel):
     step_results: list[StepResult]
     overall_status: Literal["success", "failure", "partial"]
     summary: str
@@ -41,7 +59,7 @@ class ExecutionResult(BaseModel):
     reasoning: str = ""
 
 
-class Critique(BaseModel):
+class Critique(StateModel):
     score: int = Field(ge=0, le=10)
     strengths: list[str] = []
     weaknesses: list[str] = []
@@ -52,7 +70,7 @@ class Critique(BaseModel):
     reasoning: str = ""
 
 
-class Reflection(BaseModel):
+class Reflection(StateModel):
     lessons_learned: list[str] = []
     strategy_updates: list[str] = []
     patterns_identified: list[str] = []
@@ -61,14 +79,14 @@ class Reflection(BaseModel):
     reasoning: str = ""
 
 
-class MemoryEntry(BaseModel):
+class MemoryEntry(StateModel):
     pattern: str
     outcome: Literal["success", "failure"]
-    frequency: int = 1
-    last_iteration: int
+    frequency: int = Field(default=1, ge=1)
+    last_iteration: int = Field(ge=0)
 
 
-class Memory(BaseModel):
+class Memory(StateModel):
     failed_strategies: list[str] = []
     successful_patterns: list[str] = []
     lessons: list[str] = []
@@ -77,7 +95,7 @@ class Memory(BaseModel):
     reasoning: str = ""
 
 
-class ControlDecision(BaseModel):
+class ControlDecision(StateModel):
     action: Literal["continue", "replan", "terminate", "specialist"]
     reason: str
     specialist_type: str | None = None
@@ -87,19 +105,19 @@ class ControlDecision(BaseModel):
 
 # ── Debate models ─────────────────────────────────────────────────────────────
 
-class PanelistOutput(BaseModel):
+class PanelistOutput(StateModel):
     agent_name: str
     output_json: str
-    confidence: float
+    confidence: float = Field(ge=0, le=1)
 
 
-class DebateResult(BaseModel):
+class DebateResult(StateModel):
     topic: str
     panelist_outputs: list[PanelistOutput]
-    disagreement_score: float  # 0-1
+    disagreement_score: float = Field(ge=0, le=1)
     synthesis: str
     recommended_output_index: int = 0
-    confidence: float = 0.5
+    confidence: float = Field(default=0.5, ge=0, le=1)
 
 
 # ── Trace + History ───────────────────────────────────────────────────────────
@@ -118,6 +136,8 @@ class IterationRecord(BaseModel):
     critique: Critique | None = None
     reflection: Reflection | None = None
     control_decision: ControlDecision | None = None
+    proposed_action: str = ""
+    memory: Memory = Field(default_factory=Memory)
     agent_confidences: dict[str, float] = {}     # snapshot: {agent_name: confidence}
     timestamp: str = Field(
         default_factory=lambda: datetime.now(timezone.utc).isoformat()
@@ -126,11 +146,23 @@ class IterationRecord(BaseModel):
 
 # ── Shared state ──────────────────────────────────────────────────────────────
 
-class AgentState(BaseModel):
+class AgentState(StateModel):
     raw_input: str
     goal: GoalInterpretation
-    iteration: int = 0
-    max_iterations: int = 10
+    iteration: int = Field(default=0, ge=0)
+    max_iterations: int = Field(default=10, ge=1, strict=True)
+    outcome: Literal[
+        "running", "succeeded", "failed", "iteration_limit", "budget_exhausted"
+    ] = "running"
+    stop_reason: str = ""
+    previous_plan: Plan | None = None
+    previous_critique: Critique | None = None
+    specialist_results: list[ExecutionResult] = Field(default_factory=list)
+    errors: list[str] = Field(default_factory=list)
+    # Latest finalizer answer; kept across iterations so a later interrupted cycle
+    # cannot erase the last composed response.
+    final_response: str = ""
+    output_violations: list[str] = Field(default_factory=list)
 
     # Current cycle — cleared at the start of each new iteration (except plan on continue)
     current_plan: Plan | None = None
@@ -153,6 +185,45 @@ class AgentState(BaseModel):
     debate_log: list[DebateResult] = []
     human_overrides: list[str] = []
 
+    @property
+    def final_output(self) -> str:
+        if self.final_response.strip():
+            return self.final_response
+        result = self.execution_result
+        if result is None:
+            return ""
+        if result.step_results and result.step_results[-1].output.strip():
+            return result.step_results[-1].output
+        return result.summary
+
+    @property
+    def execution_succeeded(self) -> bool:
+        result = self.execution_result
+        if (result is None or not result.step_results
+                or result.overall_status != "success" or result.blockers):
+            return False
+        if any(step.status != "success" for step in result.step_results):
+            return False
+        ids = [step.step_id for step in result.step_results]
+        if len(set(ids)) != len(ids):
+            return False
+        return self.current_plan is None or set(ids) == {
+            step.id for step in self.current_plan.steps
+        }
+
+    @property
+    def final_answer(self) -> str:
+        """Alias of final_output for external evaluation harnesses."""
+        return self.final_output
+
+    @property
+    def terminal_status(self) -> str:
+        """Outcome in the vocabulary used by external evaluation harnesses."""
+        return {
+            "running": "running", "succeeded": "success", "failed": "failed",
+            "iteration_limit": "exhausted", "budget_exhausted": "budget_exceeded",
+        }[self.outcome]
+
     # ── Factory ───────────────────────────────────────────────────────────────
 
     @classmethod
@@ -165,20 +236,22 @@ class AgentState(BaseModel):
 
     def record_confidence(self, agent_name: str, confidence: float) -> "AgentState":
         """Append confidence for the current iteration's running dict."""
+        if not math.isfinite(confidence) or not 0 <= confidence <= 1:
+            raise ValueError("Confidence must be finite and between 0 and 1")
         if self.confidence_history and len(self.confidence_history) == self.iteration + 1:
             updated = dict(self.confidence_history[-1])
             updated[agent_name] = confidence
             new_hist = self.confidence_history[:-1] + [updated]
         else:
             # Start a new dict for this iteration
-            existing = list(self.confidence_history)
+            existing = [dict(values) for values in self.confidence_history]
             while len(existing) <= self.iteration:
                 existing.append({})
             existing[self.iteration][agent_name] = confidence
             new_hist = existing
         return self.model_copy(update={"confidence_history": new_hist})
 
-    def save_iteration(self) -> "AgentState":
+    def save_iteration(self, proposed_action: str = "") -> "AgentState":
         current_confidences = (
             self.confidence_history[self.iteration]
             if self.iteration < len(self.confidence_history)
@@ -191,9 +264,12 @@ class AgentState(BaseModel):
             critique=self.critique,
             reflection=self.reflection,
             control_decision=self.control_signal,
+            proposed_action=proposed_action,
+            memory=self.memory.model_copy(deep=True),
             agent_confidences=current_confidences,
         )
-        return self.model_copy(update={"history": self.history + [record]})
+        history = [r for r in self.history if r.iteration != self.iteration]
+        return self.model_copy(update={"history": history + [record.model_copy(deep=True)]})
 
     def add_trace(self, agent: str, summary: str) -> "AgentState":
         entry = TraceEntry(
@@ -213,6 +289,11 @@ class AgentState(BaseModel):
             "execution_result": None,
             "critique": None,
             "reflection": None,
+            "previous_plan": self.current_plan,
+            "previous_critique": self.critique,
+            "control_signal": ControlDecision(
+                action="continue" if keep_plan else "replan", reason="Next iteration"
+            ),
         }
         if not keep_plan:
             updates["current_plan"] = None
@@ -241,6 +322,9 @@ class AgentState(BaseModel):
         all_vals: list[float] = []
         for record in self.history[-window:]:
             all_vals.extend(record.agent_confidences.values())
+        if (len(self.confidence_history) > self.iteration
+                and not any(r.iteration == self.iteration for r in self.history)):
+            all_vals.extend(self.confidence_history[self.iteration].values())
         return statistics.variance(all_vals) if len(all_vals) > 1 else 0.0
 
     def is_confidence_dropping(self, window: int = 3, threshold: float = 0.1) -> bool:
@@ -248,37 +332,3 @@ class AgentState(BaseModel):
         if len(trend) < 2:
             return False
         return (trend[0] - trend[-1]) > threshold
-
-
-# ── JSON extraction utility ───────────────────────────────────────────────────
-
-def parse_model(model_class, text: str):
-    """Parse a Pydantic model from JSON with a lenient fallback."""
-    try:
-        return model_class.model_validate_json(text)
-    except Exception as primary:
-        try:
-            return model_class.model_validate(json.loads(text))
-        except Exception:
-            raise primary
-
-
-def extract_json(text: str) -> str:
-    """Strip markdown fences and repair common LLM JSON mistakes."""
-    text = text.strip()
-    match = re.search(r"```(?:json)?\s*([\s\S]*?)\s*```", text)
-    if match:
-        text = match.group(1).strip()
-    # Quote unquoted numeric keys: { 1: → { "1":
-    text = re.sub(r'(?<=[{,])\s*(\d+)\s*:', lambda m: f' "{m.group(1).strip()}":', text)
-    # Remove trailing commas before } or ]
-    text = re.sub(r',\s*([}\]])', r'\1', text)
-    # Truncate to the last complete JSON object if the response was cut off
-    try:
-        json.loads(text)
-    except json.JSONDecodeError:
-        last = text.rfind("}")
-        if last != -1:
-            text = text[:last + 1]
-        # If no } found, keep original — don't truncate to just "{"
-    return text

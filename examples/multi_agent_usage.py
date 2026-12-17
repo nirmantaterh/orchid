@@ -6,9 +6,9 @@ Usage:
     python examples/multi_agent_usage.py
 """
 import os
-import json
-from goal_interpreter.providers.anthropic import AnthropicProvider
+
 from core.orchestrator import Orchestrator
+from goal_interpreter.providers.anthropic import AnthropicProvider
 
 provider = AnthropicProvider(
     api_key=os.environ["ANTHROPIC_API_KEY"],
@@ -16,7 +16,7 @@ provider = AnthropicProvider(
 )
 
 orch = Orchestrator(provider, max_iterations=4)
-state = orch.run(
+state, tracer = orch.run(
     "Build a real-time fraud detection system for an e-commerce platform"
 )
 

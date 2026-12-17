@@ -1,11 +1,17 @@
 import pytest
-from goal_interpreter.schema import GoalInterpretation
-from core.state import (
-    AgentState, Plan, Step, ExecutionResult, StepResult,
-    Critique, Reflection, Memory, ControlDecision, IterationRecord,
-)
-from visualization.graph_builder import GraphBuilder, ExecutionGraph, GraphNode
 
+from core.state import (
+    AgentState,
+    ControlDecision,
+    Critique,
+    ExecutionResult,
+    IterationRecord,
+    Plan,
+    Step,
+    StepResult,
+)
+from goal_interpreter.schema import GoalInterpretation
+from visualization.graph_builder import ExecutionGraph, GraphBuilder, GraphNode
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 

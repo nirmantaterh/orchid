@@ -1,6 +1,7 @@
 import json
+
 from core.state import AgentState, Critique, parse_model
-from goal_interpreter.providers.base import BaseLLMProvider
+
 from .base import BaseAgent
 
 _SYSTEM = """You are a Critic in an adaptive multi-agent system.
@@ -31,6 +32,9 @@ Complete the entire JSON object before stopping.
 }
 
 Rules:
+- If the final response breaks any output instruction in the user's original request
+  (answer line, JSON-only, code block, length), score at most 4 and name the broken rule.
+- Judge the final response the user will see, not only the plan or intermediate steps.
 - score and should_replan must be consistent (score ≤ 4 → should_replan: true).
 - Return ONLY the JSON object. No explanation outside the JSON."""
 
@@ -38,9 +42,6 @@ Rules:
 class CriticAgent(BaseAgent):
     name = "critic"
     _output_field = "critique"
-
-    def __init__(self, provider: BaseLLMProvider) -> None:
-        super().__init__(provider)
 
     def _build_system_prompt(self) -> str:
         return _SYSTEM
@@ -60,7 +61,14 @@ class CriticAgent(BaseAgent):
         if len(plan_json) > 800:
             plan_json = plan_json[:800] + "\n... [truncated]"
 
+        final = state.final_output
+        if len(final) > 1500:
+            final = final[:1500] + "\n... [truncated]"
+
         return "\n".join([
+            "=== USER'S ORIGINAL REQUEST ===",
+            state.raw_input[:2000],
+            "",
             f"GOAL: {state.goal.goal}",
             f"SUCCESS CRITERIA: {json.dumps(state.goal.success_criteria)}",
             f"ITERATION: {state.iteration}",
@@ -70,6 +78,15 @@ class CriticAgent(BaseAgent):
             "",
             "=== EXECUTION RESULT ===",
             exec_json,
+            "",
+            "=== FINAL USER-VISIBLE RESPONSE ===",
+            final or "None",
+            "",
+            "=== CROSS-RUN KNOWLEDGE ===",
+            self._knowledge_prompt_context(state),
+            "",
+            "=== OUTPUT RULE VIOLATIONS (deterministic check) ===",
+            *(state.output_violations or ["None"]),
             "",
             f"=== CRITIQUE SCORE TREND (last {len(trend)} iterations): {trend} ===",
             "If scores are flat or declining, escalate should_replan to true.",

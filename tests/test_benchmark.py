@@ -1,10 +1,9 @@
 import json
-import pytest
-from goal_interpreter.providers.base import BaseLLMProvider
-from core.state import AgentState
-from evaluation.metrics import RunMetrics, compute_metrics, aggregate_metrics
-from evaluation.benchmark import Benchmark, BenchmarkCase, BenchmarkResult
 
+from core.state import AgentState
+from evaluation.benchmark import Benchmark, BenchmarkCase, BenchmarkResult
+from evaluation.metrics import RunMetrics, aggregate_metrics, compute_metrics
+from goal_interpreter.providers.base import BaseLLMProvider
 
 # ── Mock provider for full orchestrator runs ──────────────────────────────────
 
@@ -70,15 +69,23 @@ def ctrl_r(action="terminate"):
 # ── compute_metrics ───────────────────────────────────────────────────────────
 
 def make_finished_state() -> AgentState:
+    from core.state import (
+        ControlDecision,
+        Critique,
+        ExecutionResult,
+        Plan,
+        Reflection,
+        Step,
+        StepResult,
+    )
     from goal_interpreter.schema import GoalInterpretation
-    from core.state import (Plan, Step, ExecutionResult, StepResult,
-                             Critique, Reflection, Memory, ControlDecision)
     goal = GoalInterpretation(
         goal="Build API", subgoals=[], complexity=4, assumptions=[],
         uncertainty=2, initial_strategy="x", success_criteria=[],
     )
     state = AgentState.initial("Build API", goal)
     state = state.model_copy(update={
+        "outcome": "succeeded",
         "control_signal": ControlDecision(
             action="terminate", reason="done", agent_confidence=0.9
         ),
@@ -115,8 +122,8 @@ def test_compute_metrics_success():
 
 
 def test_compute_metrics_failure():
+    from core.state import ControlDecision, Critique
     from goal_interpreter.schema import GoalInterpretation
-    from core.state import Critique, ControlDecision
     goal = GoalInterpretation(
         goal="x", subgoals=[], complexity=3, assumptions=[],
         uncertainty=2, initial_strategy="x", success_criteria=[],

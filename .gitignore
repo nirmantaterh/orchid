@@ -9,3 +9,22 @@ benchmark_output.txt
 benchmark_graphs/
 *.db
 *.sqlite
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage*
+coverage.xml
+htmlcov/
+build/
+results/
+
+# Private evaluation fixtures and local user artifacts.
+/orchid_bench/data/
+/orchid_bench/sources/
+/eval/
+/eval_comparison.log
+/reports/
+/research_notes/
+
+# Hypothesis example database (local test runs)
+.hypothesis/

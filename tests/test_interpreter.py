@@ -1,8 +1,9 @@
 import json
-import pytest
-from goal_interpreter import GoalInterpreter, GoalInterpretation
-from goal_interpreter.providers.base import BaseLLMProvider
 
+import pytest
+
+from goal_interpreter import GoalInterpretation, GoalInterpreter
+from goal_interpreter.providers.base import BaseLLMProvider
 
 MOCK_RESPONSE = json.dumps({
     "goal": "Build a todo app",

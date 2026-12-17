@@ -1,0 +1,154 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 460" width="1280" height="460" role="img" aria-labelledby="t d">
+  <title id="t">Orchid: adaptive multi-agent orchestration</title>
+  <desc id="d">Orchid's loop: planner, executor, critic, reflection, memory and controller. The controller can continue, replan, call a specialist or stop. Lessons move from observation to hypothesis to validated only after external grading, and a contradiction retires them.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0e0a1c"/>
+      <stop offset="1" stop-color="#1c1033"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#c026d3" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#c026d3" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="petal" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f0abfc"/>
+      <stop offset="1" stop-color="#7c3aed"/>
+    </linearGradient>
+    <linearGradient id="word" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#e9d5ff"/>
+    </linearGradient>
+    <linearGradient id="ctl" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#e879f9"/>
+      <stop offset="1" stop-color="#8b5cf6"/>
+    </linearGradient>
+    <pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#ffffff" fill-opacity="0.05"/>
+    </pattern>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#8b7fb0"/>
+    </marker>
+    <style>
+      .sans { font-family: ui-sans-serif, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+      .node rect { fill: #1d1635; stroke-width: 1.5; }
+      .node text { fill: #f5f3ff; font-size: 15px; font-weight: 600; text-anchor: middle; }
+      .flow { stroke-dasharray: 3 9; }
+      @media (prefers-reduced-motion: no-preference) {
+        .flow { animation: flow 1.6s linear infinite; }
+        @keyframes flow { to { stroke-dashoffset: -24; } }
+      }
+      @media (prefers-reduced-motion: reduce) { .pulse { display: none; } }
+    </style>
+  </defs>
+
+  <!-- card -->
+  <rect x="0.5" y="0.5" width="1279" height="459" rx="24" fill="url(#bg)" stroke="#2e2350"/>
+  <rect x="0.5" y="0.5" width="1279" height="459" rx="24" fill="url(#dots)"/>
+  <circle cx="128" cy="128" r="150" fill="url(#glow)"/>
+
+  <!-- orchid glyph: petals are agents, tips are nodes wired to the core -->
+  <g transform="translate(128 128)">
+    <g fill="url(#petal)" fill-opacity="0.9">
+      <ellipse cx="0" cy="-38" rx="20" ry="40"/>
+      <ellipse cx="0" cy="-38" rx="20" ry="40" transform="rotate(72)"/>
+      <ellipse cx="0" cy="-38" rx="20" ry="40" transform="rotate(144)"/>
+      <ellipse cx="0" cy="-38" rx="20" ry="40" transform="rotate(216)"/>
+      <ellipse cx="0" cy="-38" rx="20" ry="40" transform="rotate(288)"/>
+    </g>
+    <g stroke="#f5f3ff" stroke-opacity="0.55" stroke-width="1.2">
+      <line x1="0" y1="0" x2="0" y2="-74"/>
+      <line x1="0" y1="0" x2="0" y2="-74" transform="rotate(72)"/>
+      <line x1="0" y1="0" x2="0" y2="-74" transform="rotate(144)"/>
+      <line x1="0" y1="0" x2="0" y2="-74" transform="rotate(216)"/>
+      <line x1="0" y1="0" x2="0" y2="-74" transform="rotate(288)"/>
+    </g>
+    <g fill="#f5f3ff">
+      <circle cx="0" cy="-74" r="4"/>
+      <circle cx="0" cy="-74" r="4" transform="rotate(72)"/>
+      <circle cx="0" cy="-74" r="4" transform="rotate(144)"/>
+      <circle cx="0" cy="-74" r="4" transform="rotate(216)"/>
+      <circle cx="0" cy="-74" r="4" transform="rotate(288)"/>
+    </g>
+    <circle r="13" fill="#5eead4"/>
+    <circle r="5" fill="#0e0a1c"/>
+  </g>
+
+  <!-- wordmark -->
+  <text x="60" y="282" class="sans" font-size="76" font-weight="800" letter-spacing="-1.5" fill="url(#word)">Orchid</text>
+  <text x="62" y="322" class="sans" font-size="23" font-weight="600" fill="#ede9fe">Adaptive multi-agent orchestration</text>
+  <text x="62" y="352" class="sans" font-size="17" fill="#b8acd9">Replans mid-run. Learns only from graded evidence.</text>
+
+  <!-- chips -->
+  <g class="mono" font-size="13" fill="#d8ccf5">
+    <rect x="62" y="380" width="118" height="30" rx="15" fill="#241a40" stroke="#3d2f66"/>
+    <text x="121" y="400" text-anchor="middle">typed agents</text>
+    <rect x="190" y="380" width="118" height="30" rx="15" fill="#241a40" stroke="#3d2f66"/>
+    <text x="249" y="400" text-anchor="middle">bounded runs</text>
+    <rect x="318" y="380" width="142" height="30" rx="15" fill="#241a40" stroke="#3d2f66"/>
+    <text x="389" y="400" text-anchor="middle">frozen benchmark</text>
+  </g>
+
+  <line x1="508" y1="48" x2="508" y2="412" stroke="#2e2350"/>
+
+  <!-- control loop -->
+  <text x="552" y="58" class="mono" font-size="12" letter-spacing="2" fill="#8b7fb0">CONTROL LOOP</text>
+  <path id="loop" d="M610 190 A270 105 0 1 1 1150 190 A270 105 0 1 1 610 190" fill="none" stroke="#3f3270" stroke-width="2"/>
+  <path class="flow" d="M610 190 A270 105 0 1 1 1150 190 A270 105 0 1 1 610 190" fill="none" stroke="#c084fc" stroke-width="2" stroke-linecap="round"/>
+  <circle class="pulse" r="5" fill="#f0abfc">
+    <animateMotion dur="10s" repeatCount="indefinite"><mpath href="#loop"/></animateMotion>
+  </circle>
+
+  <text x="552" y="98" class="mono" font-size="13" fill="#8b7fb0">goal</text>
+  <path d="M572 104 L600 132" stroke="#8b7fb0" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+  <g class="node sans">
+    <rect x="566" y="136" width="120" height="36" rx="18" stroke="#a78bfa"/>
+    <text x="626" y="159">Planner</text>
+  </g>
+  <g class="node sans">
+    <rect x="773" y="69" width="120" height="36" rx="18" stroke="#a78bfa"/>
+    <text x="833" y="92">Executor</text>
+  </g>
+  <g class="node sans">
+    <rect x="1027" y="104" width="120" height="36" rx="18" stroke="#a78bfa"/>
+    <text x="1087" y="127">Critic</text>
+  </g>
+  <g class="node sans">
+    <rect x="1069" y="208" width="130" height="36" rx="18" stroke="#a78bfa"/>
+    <text x="1134" y="231">Reflection</text>
+  </g>
+  <g class="node sans">
+    <rect x="820" y="277" width="120" height="36" rx="18" stroke="#5eead4"/>
+    <text x="880" y="300">Memory</text>
+  </g>
+  <g class="node sans">
+    <rect x="581" y="224" width="130" height="36" rx="18" stroke="url(#ctl)" stroke-width="2.5"/>
+    <text x="646" y="247">Controller</text>
+  </g>
+  <text x="880" y="184" class="mono" font-size="12" letter-spacing="2" fill="#8b7fb0" text-anchor="middle">EACH ITERATION THE CONTROLLER CHOOSES</text>
+  <text x="880" y="208" class="mono" font-size="14" fill="#e9b8ff" text-anchor="middle">continue · replan · specialist · stop</text>
+
+  <!-- memory feeds the knowledge store -->
+  <path d="M880 313 L880 330" stroke="#5eead4" stroke-opacity="0.6" stroke-width="1.5" stroke-dasharray="3 4"/>
+
+  <!-- knowledge store lane -->
+  <text x="552" y="350" class="mono" font-size="13" letter-spacing="2" fill="#8b7fb0">KNOWLEDGE STORE · LESSONS COUNT ONLY AFTER EXTERNAL GRADING</text>
+  <g class="mono" font-size="14">
+    <rect x="552" y="376" width="118" height="30" rx="8" fill="#1d1635" stroke="#9ca3af"/>
+    <text x="611" y="396" fill="#e5e7eb" text-anchor="middle">observation</text>
+
+    <text x="716" y="370" fill="#8b7fb0" font-size="12" text-anchor="middle">1 graded support</text>
+    <path d="M676 391 L756 391" stroke="#8b7fb0" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+    <rect x="762" y="376" width="118" height="30" rx="8" fill="#1d1635" stroke="#fbbf24"/>
+    <text x="821" y="396" fill="#fde68a" text-anchor="middle">hypothesis</text>
+
+    <text x="946" y="370" fill="#8b7fb0" font-size="12" text-anchor="middle">≥3 independent · 0 contradictions</text>
+    <path d="M886 391 L1006 391" stroke="#8b7fb0" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+    <rect x="1012" y="376" width="118" height="30" rx="8" fill="#12302d" stroke="#5eead4"/>
+    <text x="1071" y="396" fill="#99f6e4" text-anchor="middle">validated</text>
+  </g>
+  <text x="552" y="434" class="mono" font-size="14" fill="#fda4af">any contradiction → retired · two or more → refuted</text>
+</svg>

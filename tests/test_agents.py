@@ -6,21 +6,25 @@ Each test verifies that the agent:
   3. Raises ValueError on unparseable responses.
 """
 import json
-import pytest
-from goal_interpreter.schema import GoalInterpretation
-from goal_interpreter.providers.base import BaseLLMProvider
-from core.state import (
-    AgentState, Plan, Step, ExecutionResult, StepResult,
-    Critique, Reflection, Memory, ControlDecision,
-)
-from agents.planner import PlannerAgent
-from agents.executor import ExecutorAgent
-from agents.critic import CriticAgent
-from agents.reflection import ReflectionAgent
-from agents.memory_manager import MemoryManagerAgent
-from agents.controller import ControllerAgent
-from agents.specialist import SpecialistAgent
 
+from agents.controller import ControllerAgent
+from agents.critic import CriticAgent
+from agents.executor import ExecutorAgent
+from agents.memory_manager import MemoryManagerAgent
+from agents.planner import PlannerAgent
+from agents.reflection import ReflectionAgent
+from agents.specialist import SpecialistAgent
+from core.state import (
+    AgentState,
+    Critique,
+    ExecutionResult,
+    Plan,
+    Reflection,
+    Step,
+    StepResult,
+)
+from goal_interpreter.providers.base import BaseLLMProvider
+from goal_interpreter.schema import GoalInterpretation
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 

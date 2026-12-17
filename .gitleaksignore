@@ -1,0 +1,2 @@
+# freeze.json holds sha256 file digests (public by design), not a key
+6c6a4686bc829768a1ca4a2a5bcb070ce6c45555:orchid_bench/freeze.json:generic-api-key:1

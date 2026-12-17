@@ -2,8 +2,9 @@
 Typed specialist agents, each with a domain-specific system prompt.
 All inherit from SpecialistAgent so they slot into the existing execution loop.
 """
-from .specialist import SpecialistAgent
 from goal_interpreter.providers.base import BaseLLMProvider
+
+from .specialist import SpecialistAgent
 
 _RESEARCH_SYSTEM = """You are a Research Specialist in an adaptive multi-agent system.
 
