@@ -16,7 +16,7 @@ anthropic = ["anthropic>=0.25"]
 openai = ["openai>=1.0"]
 dev = [
     "pytest>=8,<10", "pytest-cov>=6,<8", "ruff>=0.14,<1",
-    "mypy>=1.19,<2", "build>=1.2,<2", "hypothesis>=6.100,<7",
+    "mypy>=1.19,<3", "build>=1.2,<2", "hypothesis>=6.100,<7",
 ]
 
 [tool.setuptools.packages.find]
