@@ -54,7 +54,7 @@ jobs:
           fi
           printf 'tested_sha=%s\n' "$TESTED_SHA" >> "$GITHUB_OUTPUT"
           printf 'Tested commit: `%s`\n' "$TESTED_SHA" >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
       - name: Check tracked release scope
