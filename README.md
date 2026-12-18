@@ -77,7 +77,7 @@ This example uses scripted responses and makes no network requests.
 
 ## Usage
 
-Start Ollama separately and pull a model before using its local endpoint:
+Start Ollama separately and pull a model (`ollama pull llama3.1:8b`, the same model family the learning experiments used through OpenRouter) before using its local endpoint:
 
 ```python
 from core.orchestrator import Orchestrator
@@ -87,7 +87,7 @@ from goal_interpreter.providers.runtime import RunLimits
 provider = OpenAIProvider(
     api_key="ollama",
     base_url="http://localhost:11434/v1",
-    model="gemma4:e4b",
+    model="llama3.1:8b",
     timeout=30,
     max_output_tokens=2048,
 )
